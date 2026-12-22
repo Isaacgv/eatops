@@ -10,7 +10,7 @@ function isVegetarian(recipeId: string): boolean {
 
 describe("catalog v1", () => {
   it("parses and contains 30 recipes", () => {
-    expect(catalog.version).toBe("1.0.0");
+    expect(catalog.version).toBe("1.1.0");
     expect(catalog.recipes).toHaveLength(30);
   });
 
@@ -32,6 +32,14 @@ describe("catalog v1", () => {
     for (const recipe of catalog.recipes) {
       expect(recipe.steps.length).toBeGreaterThanOrEqual(3);
       expect(recipe.costPerServing).toBeGreaterThan(0);
+    }
+  });
+
+  it("has nutrition values whose macros add up to the calories", () => {
+    for (const [id, { nutrition: n }] of Object.entries(catalog.ingredients)) {
+      // Loose on purpose: fibre counts as carbs but yields fewer calories.
+      const fromMacros = 4 * n.protein + 4 * n.carbs + 9 * n.fat;
+      expect(Math.abs(fromMacros - n.kcal), id).toBeLessThanOrEqual(Math.max(20, n.kcal * 0.3));
     }
   });
 

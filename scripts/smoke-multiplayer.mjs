@@ -71,7 +71,7 @@ function check(name, okFlag, detail = "") {
 
 // 1. Captain creates a multiplayer operation; B joins with alias + restrictions.
 const created = await ok("/api/dinner", "POST", {
-  captainName: "Ana", servings: 4, timeLimitMinutes: 60, budgetLimit: 20, mode: "multiplayer",
+  captainName: "Ana", servings: 4, timeLimitMinutes: 60, budgetLimit: 20, mode: "multiplayer", engineVariant: "A",
 });
 const id = created.sessionId;
 const pidA = created.realtimeToken;
@@ -83,7 +83,7 @@ check("join lands in the same session", joined.sessionId === id);
 
 // 2. Permissions: strangers and members are bounded.
 const stranger = await ok("/api/dinner", "POST", {
-  captainName: "Eve", servings: 2, timeLimitMinutes: 60, budgetLimit: 20, mode: "solo",
+  captainName: "Eve", servings: 2, timeLimitMinutes: 60, budgetLimit: 20, mode: "solo", engineVariant: "A",
 });
 const otherId = stranger.sessionId;
 const crossRead = await api(`/api/dinner/${id}`, "GET", undefined, stranger.realtimeToken);

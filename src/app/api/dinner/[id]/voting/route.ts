@@ -29,6 +29,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return json({ ok: true });
   }
   if (session.status !== "voting") return fail("Voting is not open.");
-  await inngest.send({ name: "dinner.voting.closed", data: { sessionId: id } });
+  await inngest.send({ name: "dinner.voting.closed", data: { sessionId: id, closedBy: "captain" } });
   return json({ ok: true });
 }

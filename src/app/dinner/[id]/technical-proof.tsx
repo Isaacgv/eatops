@@ -13,7 +13,10 @@ type Run = {
 };
 type Eval = { evaluation_type: string; score: number; reason: string; run_id: string; created_at: string };
 type Incident = { payload: { department?: string; recipeName?: string; reason?: string }; created_at: string };
-type Proof = { departments: Dept[]; runs: Run[]; evaluations: Eval[]; incidents: Incident[]; devServer: string };
+type Proof = {
+  variant: string | null;
+  experiment: { variant: string; responses: number; positive: number }[];
+  departments: Dept[]; runs: Run[]; evaluations: Eval[]; incidents: Incident[]; devServer: string };
 
 export default function TechnicalProof({ id, token }: { id: string; token: string }) {
   const [proof, setProof] = useState<Proof | null>(null);
@@ -90,6 +93,18 @@ export default function TechnicalProof({ id, token }: { id: string; token: strin
           </li>
         ))}
         {proof.evaluations.length === 0 && <li className="fineprint">No evaluations registered yet.</li>}
+      </ul>
+
+      <h3>Engine Experiment</h3>
+      <p className="fineprint">
+        This operation uses variant {proof.variant}. A favors available ingredients; B favors speed and preferences.
+      </p>
+      <ul className="data-list">
+        {proof.experiment.map((e) => (
+          <li key={e.variant}>
+            Variant {e.variant}: {e.responses === 0 ? "no feedback yet" : `${e.positive} of ${e.responses} would cook it again`}
+          </li>
+        ))}
       </ul>
 
       {proof.incidents.length > 0 && (

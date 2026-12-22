@@ -5,6 +5,12 @@ export type EvaluationRef = SessionRef & { reason: string; urgent?: boolean };
 export type RecipeProposed = SessionRef & { reason: string };
 export type ChangeRef = SessionRef & { reason: string };
 export type VotingOpened = SessionRef & { deadline: string };
+export type VotingClosed = SessionRef & { closedBy: "captain" | "deadline" };
+export type FeedbackSubmitted = SessionRef & {
+  helpful: boolean;
+  runId: string;
+  experiment: { experimentName: string; variant: string };
+};
 export type VoteRequested = SessionRef & { participantId: string; proposalId: string };
 export type VoteSubmitted = VoteRequested & { vote: "approve" | "reject" | "abstain" };
 export type VotingTallied = SessionRef & { proposalId: string; outcome: string };
@@ -61,7 +67,7 @@ export const voteSubmitted = eventType("dinner.vote.submitted", {
   schema: staticSchema<VoteSubmitted>(),
 });
 export const votingClosed = eventType("dinner.voting.closed", {
-  schema: staticSchema<SessionRef>(),
+  schema: staticSchema<VotingClosed>(),
 });
 export const votingInterrupted = eventType("dinner.voting.interrupted", {
   schema: staticSchema<SessionRef>(),
@@ -80,6 +86,9 @@ export const notificationRequested = eventType("dinner.notification.requested", 
 });
 export const telemetryRecorded = eventType("dinner.telemetry.recorded", {
   schema: staticSchema<TelemetryRecorded>(),
+});
+export const feedbackSubmitted = eventType("dinner.feedback.submitted", {
+  schema: staticSchema<FeedbackSubmitted>(),
 });
 export const demoRequested = eventType("dinner.demo.requested", {
   schema: staticSchema<DemoRequested>(),

@@ -10,12 +10,24 @@ export const allergenEnum = z.enum([
   "soy",
 ]);
 
+// Approximate reference values per 100 g (or 100 ml for liquids).
+export const nutritionSchema = z.object({
+  kcal: z.number().nonnegative(),
+  protein: z.number().nonnegative(),
+  carbs: z.number().nonnegative(),
+  fat: z.number().nonnegative(),
+});
+
 export const ingredientDefSchema = z.object({
   name: z.string().min(1),
   unit: z.enum(["g", "ml", "unit"]),
   allergens: z.array(allergenEnum),
   meat: z.boolean().optional(),
   pantry: z.boolean().optional(),
+  nutrition: nutritionSchema,
+  gramsPerUnit: z.number().positive().optional(),
+}).refine((i) => (i.unit === "unit") === (i.gramsPerUnit !== undefined), {
+  message: "gramsPerUnit is required for piece-based ingredients only",
 });
 
 export const recipeIngredientSchema = z.object({
@@ -86,6 +98,7 @@ export const catalogSchema = z
   });
 
 export type Allergen = z.infer<typeof allergenEnum>;
+export type Nutrition = z.infer<typeof nutritionSchema>;
 export type IngredientDef = z.infer<typeof ingredientDefSchema>;
 export type Unit = IngredientDef["unit"];
 export type RecipeIngredient = z.infer<typeof recipeIngredientSchema>;

@@ -5,7 +5,9 @@ import { inngest } from "./client";
 import { recordDepartment, recordEvent, recordRun } from "./shared";
 import {
   demoRequested,
+  evaluationRequested,
   expiryRequested,
+  feedbackSubmitted,
   ingredientAdded,
   ingredientRemoved,
   inspectionInvoked,
@@ -58,6 +60,9 @@ export const inspectSafety = inngest.createFunction(
       }
       if (d.diets.includes("vegetarian") && !d.vegetarian) {
         throw new NonRetriableError("Meat conflicts with a declared vegetarian diet");
+      }
+      if (d.diets.includes("vegan") && (!d.vegetarian || d.allergens.some((a) => a === "dairy" || a === "egg"))) {
+        throw new NonRetriableError("Animal products conflict with a declared vegan diet");
       }
       return { ok: true, recipeId: d.recipeId };
     });
@@ -130,23 +135,15 @@ export const scheduleReevaluation = inngest.createFunction(
     triggers: [ingredientAdded, ingredientRemoved, preferencesUpdated],
     debounce: { key: "event.data.sessionId", period: "3s" },
   },
-  async ({ event, step }) =>
-    step.run("request-reevaluation", async () => {
+  async ({ event, step }) => {
+    const { sessionId, reason } = event.data;
+    const urgent = await step.run("read-priority", async () => {
       const db = adminClient();
-      const { data: session } = await db
-        .from("dinner_sessions")
-        .select("mode, urgent")
-        .eq("id", event.data.sessionId)
-        .single();
-      await inngest.send({
-        name: "dinner.recipe.evaluation.requested",
-        data: {
-          sessionId: event.data.sessionId,
-          reason: event.data.reason,
-          urgent: session?.mode === "demo" || session?.urgent === true,
-        },
-      });
-    }),
+      const { data: session } = await db.from("dinner_sessions").select("mode, urgent").eq("id", sessionId).single();
+      return session?.mode === "demo" || session?.urgent === true;
+    });
+    await step.sendEvent("request-reevaluation", evaluationRequested.create({ sessionId, reason, urgent }));
+  },
 );
 
 // Concept 9: one notification event per real participant; each delivery is its own run.
@@ -154,7 +151,7 @@ export const notifyParticipants = inngest.createFunction(
   { id: "notify-participants", triggers: [recipeProposed] },
   async ({ event, step }) => {
     const sessionId = event.data.sessionId;
-    await step.run("fan-out", async () => {
+    const realIds = await step.run("list-real-participants", async () => {
       const db = adminClient();
       const { data: reals, error } = await db
         .from("participants")
@@ -162,14 +159,13 @@ export const notifyParticipants = inngest.createFunction(
         .eq("session_id", sessionId)
         .eq("participant_type", "real");
       if (error) throw new Error(error.message);
-      await inngest.send(
-        (reals ?? []).map((p) => ({
-          name: "dinner.notification.requested",
-          data: { sessionId, participantId: p.id },
-        })),
-      );
+      return (reals ?? []).map((p) => p.id as string);
     });
-    return { notified: true };
+    await step.sendEvent(
+      "fan-out",
+      realIds.map((participantId) => notificationRequested.create({ sessionId, participantId })),
+    );
+    return { notified: realIds.length };
   },
 );
 
@@ -205,10 +201,40 @@ export const expireSessions = inngest.createFunction(
       for (const id of expired) {
         await db.from("dinner_sessions").update({ status: "cancelled" }).eq("id", id);
         await recordEvent(id, "dinner.session.cancelled", { reason: "expired" });
-        await inngest.send({ name: "dinner.session.cancelled", data: { sessionId: id } });
       }
     });
+    if (expired.length > 0) {
+      await step.sendEvent("publish-cancellations", expired.map((sessionId) => sessionCancelled.create({ sessionId })));
+    }
     return { expired: expired.length };
+  },
+);
+
+// Cancelled runs stop without executing any more code, so Inngest's own system event is the
+// only way to keep the Technical Proof in step with them.
+export const recordCancellation = inngest.createFunction(
+  { id: "record-cancellation", triggers: [{ event: "inngest/function.cancelled" }] },
+  async ({ event, step }) =>
+    step.run("mark-cancelled", async () => {
+      const db = adminClient();
+      const { error } = await db
+        .from("workflow_runs")
+        .update({ status: "cancelled", finished_at: new Date().toISOString() })
+        .eq("inngest_run_id", (event.data as { run_id: string }).run_id)
+        .eq("status", "running");
+      if (error) throw new Error(error.message);
+    }),
+);
+
+// Concept 12: attach the user's verdict to the run and engine variant that produced the recipe.
+export const scoreFeedback = inngest.createFunction(
+  { id: "score-feedback", triggers: [feedbackSubmitted] },
+  async ({ event, step }) => {
+    const { runId, experiment, helpful } = event.data;
+    await step.run("score-variant", () =>
+      inngest.score.experiment({ experiment, runId, name: "user-feedback", value: helpful }),
+    );
+    return { runId, variant: experiment.variant, helpful };
   },
 );
 
@@ -250,7 +276,12 @@ const DEMO_KITS: Record<string, [string, number][]> = {
 
 // Workflow F: drive a reproducible demo with real events and durable waits.
 export const startDemoScenario = inngest.createFunction(
-  { id: "start-demo-scenario", triggers: [demoRequested], retries: 1 },
+  {
+    id: "start-demo-scenario",
+    triggers: [demoRequested],
+    retries: 1,
+    cancelOn: [{ event: sessionCancelled, match: "data.sessionId" }],
+  },
   async ({ event, step }) => {
     const { sessionId, scenario, captainId } = event.data;
 
@@ -343,16 +374,10 @@ export const startDemoScenario = inngest.createFunction(
       await waitForGoodProposals("after-burst");
     }
 
-    await step.run("open-voting", () =>
-      inngest.send({
-        name: "dinner.voting.opened",
-        data: { sessionId, deadline: new Date(Date.now() + 2 * 60 * 1000).toISOString() },
-      }),
-    );
+    const deadline = await step.run("set-deadline", () => new Date(Date.now() + 2 * 60 * 1000).toISOString());
+    await step.sendEvent("open-voting", votingOpened.create({ sessionId, deadline }));
     await step.sleep("let-virtuals-vote", "6s");
-    await step.run("close-voting", () =>
-      inngest.send({ name: "dinner.voting.closed", data: { sessionId } }),
-    );
+    await step.sendEvent("close-voting", votingClosed.create({ sessionId, closedBy: "captain" }));
     const tallied = await step.waitForEvent("wait-for-tally", {
       event: votingTallied,
       match: "data.sessionId",
@@ -361,11 +386,9 @@ export const startDemoScenario = inngest.createFunction(
     if (!tallied || tallied.data.outcome === "rejected") {
       throw new Error(`demo voting did not produce an approvable recipe (${scenario})`);
     }
-    await step.run("approve", () =>
-      inngest.send({
-        name: "dinner.approval.requested",
-        data: { sessionId, proposalId: tallied.data.proposalId, participantId: captainId },
-      }),
+    await step.sendEvent(
+      "approve",
+      approvalRequested.create({ sessionId, proposalId: tallied.data.proposalId, participantId: captainId }),
     );
     const approved = await step.waitForEvent("wait-for-approved", {
       event: recipeApproved,
@@ -385,6 +408,8 @@ export const operations = [
   notifyParticipants,
   deliverNotification,
   expireSessions,
+  recordCancellation,
+  scoreFeedback,
   recordTelemetry,
   startDemoScenario,
 ];

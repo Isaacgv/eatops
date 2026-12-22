@@ -73,7 +73,7 @@ const created = await api("/api/dinner", "POST", {
   servings: 4,
   timeLimitMinutes: 60,
   budgetLimit: 20,
-  mode: "solo",
+  mode: "solo", engineVariant: "A",
 });
 const id = created.sessionId;
 pid = created.realtimeToken;

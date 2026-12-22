@@ -10,11 +10,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   if (!me) return fail("Not a participant of this operation.", 403);
 
   const db = adminClient();
-  const [deptEvents, runs, evaluations, incidents] = await Promise.all([
+  const [deptEvents, runs, evaluations, incidents, session, feedback] = await Promise.all([
     db.from("operation_events").select("payload, created_at").eq("session_id", id).eq("event_type", "dinner.department.status").order("created_at", { ascending: true }),
     db.from("workflow_runs").select("inngest_run_id, workflow_name, status, started_at, finished_at, metadata").eq("session_id", id).order("started_at", { ascending: false }),
     db.from("evaluations").select("evaluation_type, score, reason, run_id, created_at").eq("session_id", id).order("created_at", { ascending: false }),
     db.from("operation_events").select("payload, created_at").eq("session_id", id).eq("event_type", "dinner.incident.raised").order("created_at", { ascending: false }),
+    db.from("dinner_sessions").select("engine_variant").eq("id", id).single(),
+    db.from("evaluations").select("score, dinner_sessions(engine_variant)").eq("evaluation_type", "user-feedback"),
   ]);
 
   const latest = new Map<string, { state: string; detail: string; at: string }>();
@@ -30,7 +32,17 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     at: latest.get(name)?.at ?? null,
   }));
 
+  // Anonymous totals across all operations: the A/B comparison needs more than one dinner.
+  const experiment = (["A", "B"] as const).map((variant) => {
+    const scores = (feedback.data ?? [])
+      .filter((f) => (f.dinner_sessions as unknown as { engine_variant: string }).engine_variant === variant)
+      .map((f) => Number(f.score));
+    return { variant, responses: scores.length, positive: scores.filter((s) => s === 1).length };
+  });
+
   return json({
+    variant: session.data?.engine_variant ?? null,
+    experiment,
     departments,
     runs: runs.data ?? [],
     evaluations: evaluations.data ?? [],

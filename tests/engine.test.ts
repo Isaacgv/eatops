@@ -138,7 +138,7 @@ describe("scoring", () => {
     const a = evaluateCatalog(catalog, inventory, baseConstraints);
     const b = evaluateCatalog(catalog, inventory, baseConstraints);
     expect(JSON.stringify(a)).toBe(JSON.stringify(b));
-    expect(a.catalogVersion).toBe("1.0.0");
+    expect(a.catalogVersion).toBe("1.1.0");
     expect(a.algorithmVersion).toBe("1.0.0");
   });
 
@@ -181,6 +181,17 @@ describe("scoring", () => {
     expect(statuses.slice(0, firstNonProposed).every((s) => s === "proposed")).toBe(true);
     const scores = result.proposals.filter((p) => p.status === "proposed").map((p) => p.score);
     expect([...scores].sort((a, b) => b - a)).toEqual(scores);
+  });
+
+  it("estimates nutrition per serving, independent of the number of servings", () => {
+    const inventory = catalog.recipes.flatMap((r) => fullInventory(r.id)).map((i) => ({ ...i, quantity: 1e6 }));
+    const two = evaluateCatalog(catalog, inventory, { ...baseConstraints, servings: 2 });
+    const eight = evaluateCatalog(catalog, inventory, { ...baseConstraints, servings: 8 });
+    for (const p of two.proposals) {
+      expect(p.nutrition.kcal, p.recipeId).toBeGreaterThan(80);
+      expect(p.nutrition.kcal, p.recipeId).toBeLessThan(1300);
+      expect(Math.abs(proposal(eight, p.recipeId).nutrition.kcal - p.nutrition.kcal)).toBeLessThanOrEqual(5);
+    }
   });
 
   it("explains every proposal", () => {

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@supabase/supabase-js";
-import { loadParticipant } from "@/lib/client/session";
+import { loadParticipant, type StoredParticipant } from "@/lib/client/session";
 import TechnicalProof from "./technical-proof";
 
 type Participant = {
@@ -32,6 +32,7 @@ type ProposalDetails = {
   difficulty: string;
   totalMinutes: number;
   estimatedCost: number;
+  nutrition?: { kcal: number; protein: number; carbs: number; fat: number };
   vegetarian: boolean;
   allergens: string[];
   missing: string[];
@@ -73,6 +74,8 @@ type DinnerState = {
   tally: Tally | null;
   incident: EventRow | null;
   lastInvalidation: EventRow | null;
+  votingDeadline: string | null;
+  yourFeedback: boolean | null;
   events: EventRow[];
   yourPreferences: YourPreferences;
 };
@@ -88,11 +91,14 @@ const STATUS_TEXT: Record<string, string> = {
   voting: "Democratic Review Board in session. Cast your vote; the Captain closes.",
   voted: "Voting closed. Captain, approve the final recipe.",
   approved: "Dinner approved. Certificate issued.",
+  cancelled: "Operation cancelled. All departments have been sent home.",
 };
 
 export default function DinnerTower() {
   const { id } = useParams<{ id: string }>();
-  const [stored] = useState(() => (typeof window === "undefined" ? null : loadParticipant(id)));
+  // undefined until the browser storage is read, so server and client render the same markup.
+  const [stored, setStored] = useState<StoredParticipant | null | undefined>(undefined);
+  useEffect(() => setStored(loadParticipant(id)), [id]);
   const [state, setState] = useState<DinnerState | null>(null);
   const [catalog, setCatalog] = useState<CatalogIngredient[]>([]);
   const [newIngredient, setNewIngredient] = useState("");
@@ -221,6 +227,7 @@ export default function DinnerTower() {
     return res.ok;
   }
 
+  if (stored === undefined) return <main className="tower">Loading operation…</main>;
   if (!stored) {
     return (
       <main className="tower">
@@ -261,6 +268,18 @@ export default function DinnerTower() {
         </div>
       </header>
       <p className="status-line">{STATUS_TEXT[session.status] ?? session.status}</p>
+      {isCaptain && !["approved", "cancelled"].includes(session.status) && (
+        <p>
+          <button
+            className="link"
+            onClick={() => {
+              if (window.confirm("Cancel this dinner operation for everyone?")) act("/cancel", "POST");
+            }}
+          >
+            Cancel operation
+          </button>
+        </p>
+      )}
       {session.mode === "demo" && (
         <p className="fineprint">Demo scenario — simulated participants and prepared data; the workflows run for real.</p>
       )}
@@ -425,6 +444,14 @@ export default function DinnerTower() {
                     {session.servings} servings · {approvedProposal.evaluation_details.totalMinutes} min ·
                     estimated {approvedProposal.evaluation_details.estimatedCost} EUR
                   </p>
+                  {approvedProposal.evaluation_details.nutrition && (
+                    <p className="fineprint">
+                      Per serving, estimated: {approvedProposal.evaluation_details.nutrition.kcal} kcal ·
+                      {" "}{approvedProposal.evaluation_details.nutrition.protein} g protein ·
+                      {" "}{approvedProposal.evaluation_details.nutrition.carbs} g carbs ·
+                      {" "}{approvedProposal.evaluation_details.nutrition.fat} g fat
+                    </p>
+                  )}
                   <ul className="data-list mono">
                     {approvedProposal.evaluation_details.ingredients
                       .filter((i) => i.available || !i.optional)
@@ -439,6 +466,11 @@ export default function DinnerTower() {
                   <ol className="steps">
                     {approvedProposal.evaluation_details.steps.map((s, i) => <li key={i}>{s}</li>)}
                   </ol>
+                  <p>Would you cook this again?</p>
+                  <div className="actions">
+                    <button className={state.yourFeedback === true ? "primary" : ""} onClick={() => act("/feedback", "POST", { helpful: true })}>Yes</button>
+                    <button className={state.yourFeedback === false ? "primary" : ""} onClick={() => act("/feedback", "POST", { helpful: false })}>No</button>
+                  </div>
                 </div>
               )}
             </section>
@@ -458,6 +490,7 @@ export default function DinnerTower() {
                   <p className="fineprint">{d.description}</p>
                   <p className="mono meta">
                     {d.totalMinutes} min · {d.estimatedCost} EUR · {d.difficulty}
+                    {d.nutrition ? ` · ~${d.nutrition.kcal} kcal/serving` : ""}
                     {d.vegetarian ? " · vegetarian" : ""} · {d.category}
                   </p>
                   {d.missing.length > 0 && <p className="missing">Missing: {d.missing.join(", ")}</p>}
@@ -512,7 +545,8 @@ export default function DinnerTower() {
               <>
                 <p className="fineprint">
                   Virtual participants vote by their profiles. The Captain closes the session;
-                  the deadline closes it automatically.
+                  the deadline closes it automatically
+                  {state.votingDeadline ? ` at ${new Date(state.votingDeadline).toLocaleTimeString()}` : ""}.
                 </p>
                 {isCaptain && (
                   <div className="actions">

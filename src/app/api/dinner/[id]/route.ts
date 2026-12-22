@@ -19,7 +19,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
-  const [participants, ingredients, proposals, votes, decision, events, myPrefs, certificate, tally, incident, invalidation] = await Promise.all([
+  const [participants, ingredients, proposals, votes, decision, events, myPrefs, certificate, tally, incident, invalidation, votingOpen, myFeedback] = await Promise.all([
     db.from("participants").select("id, display_name, participant_type, role, presence_status, last_seen_at").eq("session_id", id),
     db.from("ingredients").select("id, ingredient_id, name, quantity, unit, status").eq("session_id", id).order("created_at"),
     db.from("recipe_proposals").select("*").eq("session_id", id).eq("status", "proposed").order("score", { ascending: false }),
@@ -31,6 +31,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     latest("dinner.voting.tallied"),
     latest("dinner.incident.raised"),
     latest("dinner.votes.invalidated"),
+    latest("dinner.voting.opened"),
+    db.from("evaluations").select("score").eq("participant_id", me.id).eq("evaluation_type", "user-feedback").maybeSingle(),
   ]);
 
   const prefs = myPrefs.data;
@@ -54,6 +56,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     tally: tally.data?.payload ?? null,
     incident: incident.data ?? null,
     lastInvalidation: invalidation.data ?? null,
+    votingDeadline: (votingOpen.data?.payload as { deadline?: string } | undefined)?.deadline ?? null,
+    yourFeedback: myFeedback.data ? Number(myFeedback.data.score) === 1 : null,
     events: (events.data ?? []).reverse(),
     yourPreferences,
   });

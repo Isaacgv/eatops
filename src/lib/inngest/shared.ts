@@ -47,6 +47,7 @@ export async function approvalBlocker(sessionId: string, proposalId: string): Pr
     .eq("session_id", sessionId)
     .maybeSingle();
   if (error) throw new Error(error.message);
+  if (await isClosed(sessionId)) return "This operation is already closed.";
   if (!proposal) return "That proposal is not part of this operation.";
   if (proposal.status === "rejected") return "The Review Board rejected this proposal.";
   if (proposal.status !== "proposed") return "This proposal is outdated: the operation was re-evaluated.";

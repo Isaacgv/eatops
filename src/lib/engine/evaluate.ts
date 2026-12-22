@@ -1,4 +1,4 @@
-import type { Allergen, Catalog, Recipe } from "../catalog/schema";
+import type { Allergen, Catalog, Nutrition, Recipe } from "../catalog/schema";
 import type {
   Constraints,
   Diet,
@@ -169,6 +169,7 @@ function evaluateRecipe(
     vegetarian,
     totalMinutes,
     estimatedCost,
+    nutrition: estimateNutrition(catalog, scaled, constraints.servings),
     missing,
     ingredients: scaled,
     substitutionsApplied,
@@ -217,6 +218,23 @@ function evaluateRecipe(
   );
 
   return { ...base, status: "proposed", score, reasons, scoreBreakdown: breakdown };
+}
+
+// Per serving, over what actually goes in the pan: optional ingredients count only when available.
+function estimateNutrition(catalog: Catalog, ingredients: ScaledIngredient[], servings: number): Nutrition {
+  const total: Nutrition = { kcal: 0, protein: 0, carbs: 0, fat: 0 };
+  for (const item of ingredients) {
+    if (item.optional && !item.available) continue;
+    const def = catalog.ingredients[item.substitutedBy ?? item.id];
+    const hundreds = (item.quantity * (def.gramsPerUnit ?? 1)) / 100 / servings;
+    for (const key of ["kcal", "protein", "carbs", "fat"] as const) total[key] += def.nutrition[key] * hundreds;
+  }
+  return {
+    kcal: Math.round(total.kcal),
+    protein: Math.round(total.protein),
+    carbs: Math.round(total.carbs),
+    fat: Math.round(total.fat),
+  };
 }
 
 function zeroBreakdown(): ScoreBreakdown {

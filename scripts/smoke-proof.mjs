@@ -55,7 +55,7 @@ function check(name, okFlag, detail = "") {
 }
 
 // Solo flow to approval.
-const s = await ok("/api/dinner", "POST", { captainName: "Proof", servings: 4, timeLimitMinutes: 60, budgetLimit: 20, mode: "solo" });
+const s = await ok("/api/dinner", "POST", { captainName: "Proof", servings: 4, timeLimitMinutes: 60, budgetLimit: 20, mode: "solo", engineVariant: "A" });
 const id = s.sessionId, pid = s.realtimeToken;
 await waitForStatus(id, pid, ["proposals_ready"]);
 for (const [i, q] of [["spaghetti", 400], ["canned-tomato", 600], ["onion", 1], ["garlic", 4], ["olive-oil", 40], ["parmesan", 40], ["basil", 8]]) {

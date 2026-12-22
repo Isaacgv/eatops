@@ -152,6 +152,7 @@ button.link {
 .status-setup, .status-evaluating { color: var(--warn); }
 .status-proposals_ready, .status-voting { color: #274a7c; }
 .status-voted { color: var(--accent); }
+.status-cancelled { color: var(--bad); }
 .status-approved { color: var(--accent); border-width: 2.5px; }
 .stamp.score { color: var(--accent); transform: rotate(1.5deg); }
 
@@ -459,3 +460,4 @@ label.check {
 .run-completed { color: var(--accent); }
 .run-running { color: #274a7c; }
 .run-failed { color: var(--bad); }
+.run-cancelled { color: var(--muted); }

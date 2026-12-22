@@ -65,7 +65,7 @@ function check(name, okFlag, detail = "") {
 }
 
 // 1. Debounce (concept 8): 3 rapid adds -> ONE re-evaluation.
-const solo = await ok("/api/dinner", "POST", { captainName: "Deb", servings: 4, timeLimitMinutes: 60, budgetLimit: 20, mode: "solo" });
+const solo = await ok("/api/dinner", "POST", { captainName: "Deb", servings: 4, timeLimitMinutes: 60, budgetLimit: 20, mode: "solo", engineVariant: "A" });
 const sid = solo.sessionId;
 const pid = solo.realtimeToken;
 await waitForStatus(sid, pid, ["proposals_ready"]);
@@ -117,8 +117,8 @@ if (SERVICE) {
 }
 
 // 6. Session isolation (concept 6): two concurrent sessions evaluate independently.
-const s1 = await ok("/api/dinner", "POST", { captainName: "Iso1", servings: 4, timeLimitMinutes: 60, budgetLimit: 20, mode: "solo" });
-const s2 = await ok("/api/dinner", "POST", { captainName: "Iso2", servings: 4, timeLimitMinutes: 60, budgetLimit: 20, mode: "solo" });
+const s1 = await ok("/api/dinner", "POST", { captainName: "Iso1", servings: 4, timeLimitMinutes: 60, budgetLimit: 20, mode: "solo", engineVariant: "A" });
+const s2 = await ok("/api/dinner", "POST", { captainName: "Iso2", servings: 4, timeLimitMinutes: 60, budgetLimit: 20, mode: "solo", engineVariant: "A" });
 await Promise.all([
   (async () => { for (const [i, q] of [["spaghetti", 400], ["canned-tomato", 600], ["onion", 1], ["garlic", 4], ["olive-oil", 40]]) await mutate(s1.sessionId, "/ingredients", "POST", { ingredientId: i, quantity: q }, s1.realtimeToken); })(),
   (async () => { for (const [i, q] of [["rice", 320], ["egg", 8], ["carrot", 2], ["soy-sauce", 40], ["olive-oil", 40], ["onion", 1]]) await mutate(s2.sessionId, "/ingredients", "POST", { ingredientId: i, quantity: q }, s2.realtimeToken); })(),
@@ -135,6 +135,9 @@ await Promise.all(["normal-dinner", "allergy-detected", "last-minute-changes"].m
   if (scenario === "allergy-detected") {
     const inc = await dbIncidents(demo.sessionId);
     check("allergy demo raises food-safety incident", inc.some((i) => i.payload?.recipeId === "pesto-pasta"), JSON.stringify(inc.map((i) => i.payload?.recipeId)));
+    const proof = await ok(`/api/dinner/${demo.sessionId}/proof`, "GET", undefined, demo.realtimeToken);
+    const rejected = proof.runs.filter((r) => r.workflow_name === "inspect-safety" && r.status === "failed");
+    check("safety inspection fails fast on the declared allergen", rejected.some((r) => r.metadata.recipeId === "pesto-pasta"), rejected[0]?.metadata.reason);
   }
   if (scenario === "last-minute-changes") {
     events = await devEvents();

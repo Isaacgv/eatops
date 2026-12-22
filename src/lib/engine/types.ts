@@ -1,4 +1,4 @@
-import type { Allergen, Substitution, Unit } from "../catalog/schema";
+import type { Allergen, Nutrition, Substitution, Unit } from "../catalog/schema";
 
 export type { Allergen, Substitution, Unit };
 
@@ -55,6 +55,8 @@ export type Proposal = {
   vegetarian: boolean;
   totalMinutes: number;
   estimatedCost: number;
+  /** Estimate per serving. */
+  nutrition: Nutrition;
   missing: string[];
   ingredients: ScaledIngredient[];
   substitutionsApplied: Substitution[];
