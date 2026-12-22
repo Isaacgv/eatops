@@ -346,3 +346,47 @@ table.data td {
 .steps li {
   margin: 0.3rem 0;
 }
+
+.mode-toggle {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.9rem;
+}
+
+.invite {
+  border-style: dashed;
+}
+
+.allergy-field {
+  border: 1px dashed var(--line);
+  border-radius: 4px;
+  margin: 0.75rem 0 0;
+  padding: 0.5rem 0.75rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.9rem;
+}
+
+.allergy-field legend {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  padding: 0 0.3rem;
+}
+
+label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.82rem;
+  color: var(--ink);
+}
+
+.participant.offline {
+  opacity: 0.55;
+}
+
+.stamp.live {
+  color: var(--accent);
+}

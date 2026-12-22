@@ -14,6 +14,7 @@ import {
   sessionCreated,
   voteRequested,
   votingClosed,
+  votingInterrupted,
   votingOpened,
 } from "./events";
 
@@ -174,11 +175,14 @@ export const evaluateRecipes = inngest.createFunction(
 
     await step.run("persist-proposals", async () => {
       const db = adminClient();
-      const { error: deleteError } = await db
+      // Keep history: previous proposals become superseded instead of being deleted,
+      // so invalidated votes remain traceable to the proposal they were cast on.
+      const { error: supersedeError } = await db
         .from("recipe_proposals")
-        .delete()
-        .eq("session_id", sessionId);
-      if (deleteError) throw new Error(deleteError.message);
+        .update({ status: "superseded" })
+        .eq("session_id", sessionId)
+        .eq("status", "proposed");
+      if (supersedeError) throw new Error(supersedeError.message);
       const top = result.proposals.filter((p) => p.status === "proposed").slice(0, 5);
       const rows = top.map((p) => {
         const recipe = catalog.recipes.find((r) => r.id === p.recipeId)!;
@@ -220,9 +224,14 @@ export const evaluateRecipes = inngest.createFunction(
   },
 );
 
-// Workflow D (minimal): fan-out virtual votes, wait for the captain to close, tally.
+// Workflow D: fan-out virtual votes, wait for the captain to close, tally.
+// A substantial change during voting interrupts the run via cancelOn (concept 5).
 export const runVoting = inngest.createFunction(
-  { id: "run-voting", triggers: [votingOpened] },
+  {
+    id: "run-voting",
+    triggers: [votingOpened],
+    cancelOn: [{ event: votingInterrupted, match: "data.sessionId" }],
+  },
   async ({ event, step }) => {
     const sessionId = event.data.sessionId;
 
@@ -232,6 +241,7 @@ export const runVoting = inngest.createFunction(
         .from("recipe_proposals")
         .select("id")
         .eq("session_id", sessionId)
+        .eq("status", "proposed")
         .order("score", { ascending: false })
         .limit(1)
         .single();
@@ -268,6 +278,16 @@ export const runVoting = inngest.createFunction(
 
     await step.run("tally-votes", async () => {
       const db = adminClient();
+      const { data: session, error: sessionError } = await db
+        .from("dinner_sessions")
+        .select("status")
+        .eq("id", sessionId)
+        .single();
+      if (sessionError) throw new Error(sessionError.message);
+      if (session.status !== "voting") {
+        await recordEvent(sessionId, "dinner.voting.superseded", { proposalId: topProposalId });
+        return;
+      }
       const { data: votes, error } = await db
         .from("votes")
         .select("vote")

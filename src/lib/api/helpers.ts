@@ -16,17 +16,54 @@ export async function getSession(id: string) {
   return data;
 }
 
-export async function bumpAndReevaluate(sessionId: string, reason: string) {
+export async function requireParticipant(sessionId: string, participantId: string | null) {
+  if (!participantId) return null;
   const db = adminClient();
-  const session = await getSession(sessionId);
-  if (!session) throw new Error("session not found");
-  const { error } = await db
+  const { data } = await db
+    .from("participants")
+    .select("id, role, participant_type, display_name")
+    .eq("id", participantId)
+    .eq("session_id", sessionId)
+    .maybeSingle();
+  return data;
+}
+
+// Optimistic concurrency: the version gate is atomic, so two simultaneous mutations
+// cannot both succeed — the loser gets a conflict and must refresh.
+export async function bumpVersion(sessionId: string, expectedVersion: number): Promise<boolean> {
+  const db = adminClient();
+  const { data, error } = await db
     .from("dinner_sessions")
-    .update({ version: session.version + 1 })
-    .eq("id", sessionId);
+    .update({ version: expectedVersion + 1 })
+    .eq("id", sessionId)
+    .eq("version", expectedVersion)
+    .select("id");
   if (error) throw new Error(error.message);
+  return (data ?? []).length > 0;
+}
+
+export async function requestReevaluation(sessionId: string, reason: string) {
   await inngest.send({
     name: "dinner.recipe.evaluation.requested",
     data: { sessionId, reason },
   });
+}
+
+// A substantial change during voting invalidates the ballots and cancels the voting run
+// (Inngest cancelOn). The re-evaluation that follows returns the session to proposals_ready.
+export async function interruptVoting(sessionId: string, reason: string, actorId: string) {
+  const db = adminClient();
+  const { error } = await db
+    .from("votes")
+    .update({ invalidated_at: new Date().toISOString() })
+    .eq("session_id", sessionId)
+    .is("invalidated_at", null);
+  if (error) throw new Error(error.message);
+  await db.from("operation_events").insert({
+    session_id: sessionId,
+    event_type: "dinner.votes.invalidated",
+    payload: { reason },
+    actor_id: actorId,
+  });
+  await inngest.send({ name: "dinner.voting.interrupted", data: { sessionId } });
 }

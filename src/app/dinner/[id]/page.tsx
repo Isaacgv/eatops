@@ -1,13 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
+import Link from "next/link";
+import { createClient } from "@supabase/supabase-js";
+import { loadParticipant } from "@/lib/client/session";
 
 type Participant = {
   id: string;
   display_name: string;
   participant_type: "real" | "virtual";
   role: string;
+  presence_status: string;
+  last_seen_at: string;
 };
 type IngredientRow = { id: string; name: string; quantity: number; unit: string };
 type ScaledIngredient = {
@@ -32,7 +37,6 @@ type ProposalDetails = {
   reasons: string[];
   ingredients: ScaledIngredient[];
   steps: string[];
-  scoreBreakdown: { ingredientMatch: number; time: number; preference: number; budget: number };
 };
 type ProposalRow = {
   id: string;
@@ -43,8 +47,9 @@ type ProposalRow = {
 };
 type VoteRow = { proposal_id: string; participant_id: string; vote: string; invalidated_at: string | null };
 type EventRow = { event_type: string; payload: Record<string, unknown>; created_at: string };
-type Certificate = { certificateId: string; recipeName: string; checks: string[]; issuedAt: string };
+type Certificate = { certificateId: string; recipeName: string; checks: string[]; issuedAt: string; proposalId?: string };
 type Tally = { approve: number; reject: number; abstain: number; outcome: string; closedBy: string };
+type YourPreferences = { diet: string | null; allergies: string[]; likes: string[]; dislikes: string[] };
 type Session = {
   id: string;
   join_code: string;
@@ -58,6 +63,7 @@ type Session = {
 };
 type DinnerState = {
   session: Session;
+  you: string;
   participants: Participant[];
   ingredients: IngredientRow[];
   proposals: ProposalRow[];
@@ -65,44 +71,126 @@ type DinnerState = {
   certificate: Certificate | null;
   tally: Tally | null;
   events: EventRow[];
+  yourPreferences: YourPreferences;
 };
 type CatalogIngredient = { id: string; name: string; unit: string };
+
+const ALLERGENS = ["gluten", "dairy", "egg", "fish", "shellfish", "nuts", "soy"];
+const REALTIME_TABLES = ["participants", "ingredients", "recipe_proposals", "votes", "operation_events"];
 
 const STATUS_TEXT: Record<string, string> = {
   setup: "Seeding the departments…",
   evaluating: "Recipe Selection Bureau is computing proposals…",
-  proposals_ready: "Proposals ready. Open the voting when you are.",
-  voting: "Democratic Review Board in session. Cast your vote, then close the voting.",
+  proposals_ready: "Proposals ready. The Captain can open the voting.",
+  voting: "Democratic Review Board in session. Cast your vote; the Captain closes.",
   voted: "Voting closed. Captain, approve the final recipe.",
   approved: "Dinner approved. Certificate issued.",
 };
 
 export default function DinnerTower() {
   const { id } = useParams<{ id: string }>();
+  const [stored] = useState(() => (typeof window === "undefined" ? null : loadParticipant(id)));
   const [state, setState] = useState<DinnerState | null>(null);
   const [catalog, setCatalog] = useState<CatalogIngredient[]>([]);
   const [newIngredient, setNewIngredient] = useState("");
   const [newQuantity, setNewQuantity] = useState(1);
   const [error, setError] = useState<string | null>(null);
+  const [live, setLive] = useState(false);
+  const [diet, setDiet] = useState<"" | "vegetarian" | "vegan">("");
+  const [allergies, setAllergies] = useState<string[]>([]);
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const versionRef = useRef(1);
 
   const refresh = useCallback(async () => {
-    const res = await fetch(`/api/dinner/${id}`, { cache: "no-store" });
-    if (res.ok) setState(await res.json());
-  }, [id]);
+    if (!stored) return;
+    const res = await fetch(`/api/dinner/${id}`, {
+      cache: "no-store",
+      headers: { "x-participant-id": stored.participantId },
+    });
+    if (res.ok) {
+      const data: DinnerState = await res.json();
+      versionRef.current = data.session.version;
+      setState(data);
+    }
+  }, [id, stored]);
 
-  useEffect(() => {
-    refresh();
-    fetch("/api/ingredients").then((r) => r.json()).then(setCatalog);
-    const timer = setInterval(refresh, 2000);
-    return () => clearInterval(timer);
+  const scheduleRefresh = useCallback(() => {
+    if (refreshTimer.current) clearTimeout(refreshTimer.current);
+    refreshTimer.current = setTimeout(refresh, 300);
   }, [refresh]);
 
-  async function act(path: string, method: string, body?: unknown) {
+  useEffect(() => {
+    if (!stored) return;
+    refresh();
+    fetch("/api/ingredients").then((r) => r.json()).then(setCatalog);
+    const poll = setInterval(refresh, 5000);
+    const heartbeat = setInterval(() => {
+      fetch(`/api/dinner/${id}/presence`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-participant-id": stored.participantId },
+        body: JSON.stringify({ status: "online" }),
+      });
+    }, 15000);
+    const goOffline = () => {
+      fetch(`/api/dinner/${id}/presence`, {
+        method: "POST",
+        keepalive: true,
+        headers: { "content-type": "application/json", "x-participant-id": stored.participantId },
+        body: JSON.stringify({ status: "offline" }),
+      });
+    };
+    window.addEventListener("beforeunload", goOffline);
+    return () => {
+      clearInterval(poll);
+      clearInterval(heartbeat);
+      window.removeEventListener("beforeunload", goOffline);
+    };
+  }, [id, stored, refresh]);
+
+  // Realtime: session-scoped JWT claim keeps this subscriber inside its own operation.
+  useEffect(() => {
+    if (!stored) return;
+    const supabase = createClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+      { accessToken: async () => stored.realtimeToken, auth: { persistSession: false } },
+    );
+    const channel = supabase.channel(`dinner:${id}`);
+    for (const table of REALTIME_TABLES) {
+      channel.on(
+        "postgres_changes",
+        { event: "*", schema: "public", table, filter: `session_id=eq.${id}` },
+        scheduleRefresh,
+      );
+    }
+    channel.on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "dinner_sessions", filter: `id=eq.${id}` },
+      scheduleRefresh,
+    );
+    // Custom session JWT must be pushed to the Realtime socket explicitly.
+    supabase.realtime.setAuth(stored.realtimeToken).then(() => {
+      channel.subscribe((status) => setLive(status === "SUBSCRIBED"));
+    });
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [id, stored, scheduleRefresh]);
+
+  useEffect(() => {
+    if (state?.yourPreferences) {
+      setDiet((state.yourPreferences.diet as typeof diet) ?? "");
+      setAllergies(state.yourPreferences.allergies);
+    }
+  }, [state?.yourPreferences]);
+
+  async function act(path: string, method: string, body?: Record<string, unknown>) {
+    if (!stored) return;
     setError(null);
     const res = await fetch(`/api/dinner/${id}${path}`, {
       method,
-      headers: { "content-type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: { "content-type": "application/json", "x-participant-id": stored.participantId },
+      body: JSON.stringify({ ...body, expectedVersion: versionRef.current }),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -111,14 +199,30 @@ export default function DinnerTower() {
     await refresh();
   }
 
+  if (!stored) {
+    return (
+      <main className="tower">
+        <p className="error">You are not a participant of this operation on this device.</p>
+        <Link href="/join"><button className="primary">Join with a code</button></Link>
+      </main>
+    );
+  }
   if (!state) return <main className="tower">Loading operation…</main>;
+
   const { session, participants, ingredients, proposals, votes, certificate, tally, events } = state;
+  const isCaptain = state.you === session.captain_participant_id;
   const captain = participants.find((p) => p.id === session.captain_participant_id);
   const topProposal = proposals[0];
-  const approvedProposal = proposals.find((p) => p.id === (certificate as (Certificate & { proposalId?: string }) | null)?.proposalId) ?? proposals[0];
+  const approvedProposal = proposals.find((p) => p.id === certificate?.proposalId) ?? proposals[0];
+  const invalidated = votes.filter((v) => v.invalidated_at);
+  const lastInvalidation = [...events].reverse().find((e) => e.event_type === "dinner.votes.invalidated");
+  const myVote = votes.find((v) => v.participant_id === state.you && v.proposal_id === topProposal?.id && !v.invalidated_at);
 
   function voteCount(proposalId: string, vote: string) {
     return votes.filter((v) => v.proposal_id === proposalId && v.vote === vote && !v.invalidated_at).length;
+  }
+  function isOnline(p: Participant) {
+    return p.participant_type === "virtual" || Date.now() - new Date(p.last_seen_at).getTime() < 45000;
   }
 
   return (
@@ -130,8 +234,9 @@ export default function DinnerTower() {
         </div>
         <div className="stamps">
           <span className={`stamp status-${session.status}`}>{session.status.replace("_", " ")}</span>
-          <span className="stamp">join {session.join_code}</span>
+          <span className="stamp">{session.mode}</span>
           <span className="stamp">v{session.version}</span>
+          <span className={`stamp ${live ? "live" : ""}`}>{live ? "Live" : "Polling"}</span>
         </div>
       </header>
       <p className="status-line">{STATUS_TEXT[session.status] ?? session.status}</p>
@@ -139,12 +244,32 @@ export default function DinnerTower() {
 
       <section className="participants">
         {participants.map((p) => (
-          <span key={p.id} className={`participant ${p.participant_type}`}>
-            {p.display_name}
-            <em>{p.role === "captain" ? "Captain · Real" : p.participant_type === "virtual" ? "Virtual" : "Real"}</em>
+          <span key={p.id} className={`participant ${p.participant_type} ${isOnline(p) ? "" : "offline"}`}>
+            {p.display_name}{p.id === state.you ? " (you)" : ""}
+            <em>
+              {p.role === "captain" ? "Captain · " : ""}
+              {p.participant_type === "virtual" ? "Virtual" : isOnline(p) ? "Online" : "Offline"}
+            </em>
           </span>
         ))}
       </section>
+
+      {session.mode === "multiplayer" && (
+        <section className="card invite">
+          <h2>Invite your friends</h2>
+          <p className="mono">Join code: <strong>{session.join_code}</strong></p>
+          <div className="actions">
+            <button
+              onClick={() => {
+                navigator.clipboard.writeText(`${window.location.origin}/join?code=${session.join_code}`);
+                setError(null);
+              }}
+            >
+              Copy invite link
+            </button>
+          </div>
+        </section>
+      )}
 
       <div className="tower-grid">
         <div className="column">
@@ -157,7 +282,7 @@ export default function DinnerTower() {
                     <td>{i.name}</td>
                     <td className="mono">{i.quantity} {i.unit}</td>
                     <td>
-                      <button className="link" onClick={() => act(`/ingredients?rowId=${i.id}`, "DELETE")}>remove</button>
+                      <button className="link" onClick={() => act("/ingredients", "DELETE", { rowId: i.id })}>remove</button>
                     </td>
                   </tr>
                 ))}
@@ -180,6 +305,43 @@ export default function DinnerTower() {
                 onClick={() => act("/ingredients", "POST", { ingredientId: newIngredient, quantity: newQuantity })}
               >
                 Add
+              </button>
+            </div>
+            {session.status === "voting" && (
+              <p className="fineprint">Changing the fridge during voting invalidates all ballots.</p>
+            )}
+          </section>
+
+          <section className="card">
+            <h2>Your Preferences</h2>
+            <label>
+              Diet
+              <select value={diet} onChange={(e) => setDiet(e.target.value as typeof diet)}>
+                <option value="">No restriction</option>
+                <option value="vegetarian">Vegetarian</option>
+                <option value="vegan">Vegan</option>
+              </select>
+            </label>
+            <fieldset className="allergy-field">
+              <legend>Allergies (critical)</legend>
+              {ALLERGENS.map((a) => (
+                <label key={a} className="check">
+                  <input
+                    type="checkbox"
+                    checked={allergies.includes(a)}
+                    onChange={(e) =>
+                      setAllergies(e.target.checked ? [...allergies, a] : allergies.filter((x) => x !== a))
+                    }
+                  />
+                  {a}
+                </label>
+              ))}
+            </fieldset>
+            <div className="actions">
+              <button
+                onClick={() => act("/preferences", "PATCH", { diet: diet === "" ? null : diet, allergies, likes: [], dislikes: [] })}
+              >
+                Save preferences
               </button>
             </div>
           </section>
@@ -276,12 +438,12 @@ export default function DinnerTower() {
                   )}
                   {session.status === "voting" && p.id === topProposal?.id && (
                     <div className="actions">
-                      <button onClick={() => act("/vote", "POST", { proposalId: p.id, vote: "approve" })}>Vote approve</button>
-                      <button onClick={() => act("/vote", "POST", { proposalId: p.id, vote: "reject" })}>Vote reject</button>
-                      <button onClick={() => act("/vote", "POST", { proposalId: p.id, vote: "abstain" })}>Abstain</button>
+                      <button className={myVote?.vote === "approve" ? "primary" : ""} onClick={() => act("/vote", "POST", { proposalId: p.id, vote: "approve" })}>Vote approve</button>
+                      <button className={myVote?.vote === "reject" ? "primary" : ""} onClick={() => act("/vote", "POST", { proposalId: p.id, vote: "reject" })}>Vote reject</button>
+                      <button className={myVote?.vote === "abstain" ? "primary" : ""} onClick={() => act("/vote", "POST", { proposalId: p.id, vote: "abstain" })}>Abstain</button>
                     </div>
                   )}
-                  {session.status === "voted" && (
+                  {session.status === "voted" && isCaptain && (
                     <div className="actions">
                       <button className="primary" onClick={() => act("/approve", "POST", { proposalId: p.id })}>
                         Approve this recipe
@@ -295,18 +457,31 @@ export default function DinnerTower() {
 
           <section className="card">
             <h2>Democratic Review Board</h2>
-            {session.status === "proposals_ready" && (
+            {session.status === "proposals_ready" && isCaptain && (
               <div className="actions">
                 <button className="primary" onClick={() => act("/voting", "POST", { action: "open" })}>Open voting</button>
               </div>
             )}
+            {session.status === "proposals_ready" && !isCaptain && (
+              <p className="fineprint">Waiting for the Captain to open the voting.</p>
+            )}
             {session.status === "voting" && (
               <>
-                <p className="fineprint">Virtual participants vote by their profiles. Captain closes the session.</p>
-                <div className="actions">
-                  <button className="primary" onClick={() => act("/voting", "POST", { action: "close" })}>Close voting</button>
-                </div>
+                <p className="fineprint">
+                  Virtual participants vote by their profiles. The Captain closes the session;
+                  the deadline closes it automatically.
+                </p>
+                {isCaptain && (
+                  <div className="actions">
+                    <button className="primary" onClick={() => act("/voting", "POST", { action: "close" })}>Close voting</button>
+                  </div>
+                )}
               </>
+            )}
+            {invalidated.length > 0 && (
+              <p className="missing">
+                {invalidated.length} ballot(s) invalidated{lastInvalidation ? `: ${String(lastInvalidation.payload.reason)}` : ""}.
+              </p>
             )}
             {tally && (
               <p className="mono">
@@ -320,7 +495,7 @@ export default function DinnerTower() {
                   const who = participants.find((p) => p.id === v.participant_id);
                   return (
                     <li key={i}>
-                      {who?.display_name ?? "unknown"} {who?.participant_type === "virtual" ? "(virtual)" : "(captain)"}: <strong>{v.vote}</strong>
+                      {who?.display_name ?? "unknown"} {who?.participant_type === "virtual" ? "(virtual)" : who?.role === "captain" ? "(captain)" : "(member)"}: <strong>{v.vote}</strong>
                     </li>
                   );
                 })}

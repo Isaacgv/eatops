@@ -29,6 +29,9 @@ export const voteSubmitted = eventType("dinner.vote.submitted", {
 export const votingClosed = eventType("dinner.voting.closed", {
   schema: staticSchema<SessionRef>(),
 });
+export const votingInterrupted = eventType("dinner.voting.interrupted", {
+  schema: staticSchema<SessionRef>(),
+});
 export const approvalRequested = eventType("dinner.approval.requested", {
   schema: staticSchema<ApprovalRequested>(),
 });
