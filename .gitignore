@@ -1,0 +1,6 @@
+node_modules/
+.env
+.env.*
+*.local
+evidence/
+eatops_project_brief.md
