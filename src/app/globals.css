@@ -1,0 +1,30 @@
+:root {
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  background: #f6f3ec;
+  color: #2b2620;
+}
+
+.landing {
+  max-width: 42rem;
+  margin: 4rem auto;
+  padding: 0 1.5rem;
+}
+
+.landing h1 {
+  font-size: 2.5rem;
+  letter-spacing: 0.02em;
+}
+
+.phase-note {
+  color: #7a7264;
+  font-size: 0.9rem;
+}

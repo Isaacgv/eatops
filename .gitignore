@@ -4,3 +4,7 @@ node_modules/
 *.local
 evidence/
 eatops_project_brief.md
+.next/
+out/
+coverage/
+*.tsbuildinfo
