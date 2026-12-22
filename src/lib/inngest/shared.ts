@@ -58,3 +58,47 @@ export async function loadConstraints(sessionId: string): Promise<Constraints> {
     preferences: await loadPreferences(sessionId),
   };
 }
+
+// Technical Proof: record a real Inngest run (runId comes from the SDK context).
+// First call inserts with a real started_at; later calls preserve it and update status.
+export async function recordRun(
+  sessionId: string,
+  runId: string,
+  workflowName: string,
+  status: "running" | "completed" | "failed",
+  metadata: Record<string, unknown> = {},
+) {
+  const db = adminClient();
+  const { data: existing } = await db
+    .from("workflow_runs")
+    .select("id")
+    .eq("inngest_run_id", runId)
+    .maybeSingle();
+  const now = new Date().toISOString();
+  if (existing) {
+    await db
+      .from("workflow_runs")
+      .update({ status, finished_at: status === "running" ? null : now, metadata })
+      .eq("id", existing.id);
+  } else {
+    await db.from("workflow_runs").insert({
+      session_id: sessionId,
+      inngest_run_id: runId,
+      workflow_name: workflowName,
+      status,
+      started_at: now,
+      finished_at: status === "running" ? null : now,
+      metadata,
+    });
+  }
+}
+
+// Control Tower: department states derive from real execution, never from animation.
+export async function recordDepartment(
+  sessionId: string,
+  department: string,
+  state: "pending" | "running" | "completed" | "waiting" | "blocked" | "failed",
+  detail: string,
+) {
+  await recordEvent(sessionId, "dinner.department.status", { department, state, detail });
+}

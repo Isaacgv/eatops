@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@supabase/supabase-js";
 import { loadParticipant } from "@/lib/client/session";
+import TechnicalProof from "./technical-proof";
 
 type Participant = {
   id: string;
@@ -529,6 +530,8 @@ export default function DinnerTower() {
           </section>
         </div>
       </div>
+
+      <TechnicalProof id={id} participantId={stored.participantId} />
     </main>
   );
 }

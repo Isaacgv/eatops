@@ -2,7 +2,7 @@ import { NonRetriableError } from "inngest";
 import { adminClient } from "../db/admin";
 import { loadCatalog } from "../catalog/load";
 import { inngest } from "./client";
-import { recordEvent } from "./shared";
+import { recordDepartment, recordEvent, recordRun } from "./shared";
 import {
   demoRequested,
   expiryRequested,
@@ -30,21 +30,25 @@ export const inspectSafety = inngest.createFunction(
     id: "inspect-safety",
     triggers: [inspectionInvoked],
     retries: 3,
-    onFailure: async ({ event, error, step }) => {
+    onFailure: async ({ event, error, step, runId }) => {
       const original = event.data.event.data;
-      await step.run("record-incident", () =>
-        recordEvent(original.sessionId, "dinner.incident.raised", {
+      await step.run("record-incident", async () => {
+        await recordEvent(original.sessionId, "dinner.incident.raised", {
           department: "food-safety",
           recipeId: original.recipeId,
           recipeName: original.recipeName,
           reason: error.message,
-        }),
-      );
+        });
+        await recordDepartment(original.sessionId, "Food Safety Department", "blocked", `${original.recipeName}: ${error.message}`);
+        await recordRun(original.sessionId, runId, "inspect-safety", "failed", { recipeId: original.recipeId, reason: error.message });
+      });
     },
   },
-  async ({ event, step }) =>
-    step.run("check-safety", () => {
-      const d = event.data;
+  async ({ event, step, runId }) => {
+    const d = event.data;
+    await recordRun(d.sessionId, runId, "inspect-safety", "running");
+    await recordDepartment(d.sessionId, "Food Safety Department", "running", `checking ${d.recipeName}`);
+    const out = await step.run("check-safety", () => {
       const hit = d.allergens.filter((a) => d.declaredAllergies.includes(a));
       if (hit.length > 0) {
         throw new NonRetriableError(`Declared allergen present: ${hit.join(", ")}`);
@@ -53,7 +57,11 @@ export const inspectSafety = inngest.createFunction(
         throw new NonRetriableError("Meat conflicts with a declared vegetarian diet");
       }
       return { ok: true, recipeId: d.recipeId };
-    }),
+    });
+    await recordDepartment(d.sessionId, "Food Safety Department", "completed", `${d.recipeName} cleared`);
+    await recordRun(d.sessionId, runId, "inspect-safety", "completed", { recipeId: d.recipeId });
+    return out;
+  },
 );
 
 // Concept 3 + 7: time inspection, throttled like a rate-limited provider.
@@ -64,15 +72,19 @@ export const inspectTime = inngest.createFunction(
     retries: 3,
     throttle: { limit: 10, period: "10s" },
   },
-  async ({ event, step }) =>
-    step.run("check-time", () => {
-      const d = event.data;
-      return {
-        ok: d.totalMinutes <= d.timeLimitMinutes,
-        recipeId: d.recipeId,
-        marginMinutes: d.timeLimitMinutes - d.totalMinutes,
-      };
-    }),
+  async ({ event, step, runId }) => {
+    const d = event.data;
+    await recordRun(d.sessionId, runId, "inspect-time", "running");
+    await recordDepartment(d.sessionId, "Time Management Office", "running", `checking ${d.recipeName}`);
+    const out = await step.run("check-time", () => ({
+      ok: d.totalMinutes <= d.timeLimitMinutes,
+      recipeId: d.recipeId,
+      marginMinutes: d.timeLimitMinutes - d.totalMinutes,
+    }));
+    await recordDepartment(d.sessionId, "Time Management Office", "completed", `${d.recipeName}: ${out.marginMinutes} min margin`);
+    await recordRun(d.sessionId, runId, "inspect-time", "completed", { recipeId: d.recipeId, ok: out.ok });
+    return out;
+  },
 );
 
 // Concept 3 + 7: budget inspection, throttled.
@@ -83,15 +95,19 @@ export const inspectBudget = inngest.createFunction(
     retries: 3,
     throttle: { limit: 10, period: "10s" },
   },
-  async ({ event, step }) =>
-    step.run("check-budget", () => {
-      const d = event.data;
-      return {
-        ok: d.estimatedCost <= d.budgetLimit,
-        recipeId: d.recipeId,
-        overBy: Math.max(0, d.estimatedCost - d.budgetLimit),
-      };
-    }),
+  async ({ event, step, runId }) => {
+    const d = event.data;
+    await recordRun(d.sessionId, runId, "inspect-budget", "running");
+    await recordDepartment(d.sessionId, "Budget Control", "running", `checking ${d.recipeName}`);
+    const out = await step.run("check-budget", () => ({
+      ok: d.estimatedCost <= d.budgetLimit,
+      recipeId: d.recipeId,
+      overBy: Math.max(0, d.estimatedCost - d.budgetLimit),
+    }));
+    await recordDepartment(d.sessionId, "Budget Control", out.ok ? "completed" : "blocked", `${d.recipeName}: ${out.ok ? "within budget" : `over by ${out.overBy} EUR`}`);
+    await recordRun(d.sessionId, runId, "inspect-budget", "completed", { recipeId: d.recipeId, ok: out.ok });
+    return out;
+  },
 );
 
 // Concept 8: group bursts of ingredient/preference changes into one re-evaluation.

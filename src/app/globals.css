@@ -399,3 +399,63 @@ label.check {
   padding: 0.5rem 0.75rem;
   font-size: 0.85rem;
 }
+
+.proof h3 {
+  margin: 1.25rem 0 0.5rem;
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+
+.dept-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: 0.6rem;
+}
+
+.dept {
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 0.6rem;
+  background: #fff;
+}
+
+.dept-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  margin-bottom: 0.35rem;
+}
+
+.dept-num {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.dept-head strong {
+  font-size: 0.82rem;
+}
+
+.dept .fineprint {
+  margin: 0.35rem 0 0;
+}
+
+.dept-state {
+  font-size: 0.6rem;
+}
+
+.dept-completed .dept-state { color: var(--accent); }
+.dept-running .dept-state { color: #274a7c; }
+.dept-waiting .dept-state { color: var(--warn); }
+.dept-blocked .dept-state, .dept-failed .dept-state { color: var(--bad); }
+.dept-pending { opacity: 0.6; }
+.dept-pending .dept-state { color: var(--muted); }
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+.run-completed { color: var(--accent); }
+.run-running { color: #274a7c; }
+.run-failed { color: var(--bad); }

@@ -5,6 +5,7 @@ import { createClient } from "@supabase/supabase-js";
 const BASE = "http://localhost:3000";
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "http://127.0.0.1:54321";
 const ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+const SERVICE = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
 async function api(path, method = "GET", body, pid) {
   const res = await fetch(BASE + path, {
@@ -159,7 +160,12 @@ await mutate(id, "/ingredients", "POST", { ingredientId: "spinach", quantity: 10
 await waitForStatus(id, pidA, ["proposals_ready"]);
 const invalidatedState = await ok(`/api/dinner/${id}`, "GET", undefined, pidA);
 check("ballots invalidated by fridge change", invalidatedState.votes.some((v) => v.invalidated_at));
-check("invalidation recorded in timeline", invalidatedState.events.some((e) => e.event_type === "dinner.votes.invalidated"));
+// The timeline API returns a bounded window; verify the invalidation event in the DB.
+const invRes = await fetch(`${SUPABASE_URL}/rest/v1/operation_events?session_id=eq.${id}&event_type=eq.dinner.votes.invalidated&select=payload`, {
+  headers: { apikey: SERVICE, Authorization: `Bearer ${SERVICE}` },
+});
+const invEvents = await invRes.json();
+check("invalidation recorded", invEvents.length > 0, JSON.stringify(invEvents.map((e) => e.payload?.reason)));
 
 // 7. Re-vote, close, captain-only approval, certificate.
 await waitForStableTop(id, pidA);
