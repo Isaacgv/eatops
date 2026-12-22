@@ -1,0 +1,443 @@
+import { createHash } from "node:crypto";
+import { NonRetriableError } from "inngest";
+import { adminClient } from "../db/admin";
+import { loadCatalog } from "../catalog/load";
+import { evaluateCatalog } from "../engine";
+import type { Constraints, ParticipantPreference } from "../engine/types";
+import { VIRTUAL_PROFILES, virtualVote } from "../domain/profiles";
+import { inngest } from "./client";
+import {
+  approvalRequested,
+  evaluationRequested,
+  recipeApproved,
+  recipeProposed,
+  sessionCreated,
+  voteRequested,
+  votingClosed,
+  votingOpened,
+} from "./events";
+
+const catalog = loadCatalog();
+
+async function recordEvent(
+  sessionId: string,
+  eventType: string,
+  payload: Record<string, unknown>,
+  actorId?: string,
+) {
+  const db = adminClient();
+  const { error } = await db.from("operation_events").insert({
+    session_id: sessionId,
+    event_type: eventType,
+    payload,
+    actor_id: actorId ?? null,
+  });
+  if (error) throw new Error(error.message);
+}
+
+async function setStatus(sessionId: string, status: string) {
+  const db = adminClient();
+  const { error } = await db.from("dinner_sessions").update({ status }).eq("id", sessionId);
+  if (error) throw new Error(error.message);
+}
+
+async function loadPreferences(sessionId: string): Promise<ParticipantPreference[]> {
+  const db = adminClient();
+  const { data, error } = await db
+    .from("participant_preferences")
+    .select("participant_id, preferences, allergies, dietary_restrictions")
+    .eq("session_id", sessionId);
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((row) => {
+    const prefs = row.preferences as { likes?: string[]; dislikes?: string[] };
+    const diets = row.dietary_restrictions as string[];
+    return {
+      participantId: row.participant_id,
+      diet: diets[0] === "vegetarian" || diets[0] === "vegan" ? diets[0] : undefined,
+      allergies: row.allergies as ParticipantPreference["allergies"],
+      likes: prefs.likes ?? [],
+      dislikes: prefs.dislikes ?? [],
+    };
+  });
+}
+
+async function loadConstraints(sessionId: string): Promise<Constraints> {
+  const db = adminClient();
+  const { data: session, error } = await db
+    .from("dinner_sessions")
+    .select("servings, time_limit_minutes, budget_limit")
+    .eq("id", sessionId)
+    .single();
+  if (error) throw new Error(error.message);
+  return {
+    servings: session.servings,
+    timeLimitMinutes: session.time_limit_minutes,
+    budgetLimit: Number(session.budget_limit),
+    preferences: await loadPreferences(sessionId),
+  };
+}
+
+// Workflow A (minimal): the API persists session + captain synchronously; this run
+// seeds the virtual participants and kicks off the first evaluation.
+export const createDinner = inngest.createFunction(
+  { id: "create-dinner", triggers: [sessionCreated] },
+  async ({ event, step }) => {
+    const sessionId = event.data.sessionId;
+    await step.run("seed-virtual-participants", async () => {
+      const db = adminClient();
+      for (const profile of VIRTUAL_PROFILES) {
+        const { data: profileRow, error: profileError } = await db
+          .from("participant_profiles")
+          .insert({
+            name: profile.name,
+            preferences: { likes: profile.likes, dislikes: profile.dislikes },
+            restrictions: profile.diet ? [profile.diet] : [],
+            budget_sensitivity: profile.budgetSensitivity,
+            time_sensitivity: profile.timeSensitivity,
+            voting_policy: { policy: profile.votingPolicy },
+          })
+          .select("id")
+          .single();
+        if (profileError) throw new Error(profileError.message);
+        const { data: participant, error: participantError } = await db
+          .from("participants")
+          .insert({
+            session_id: sessionId,
+            display_name: profile.name,
+            participant_type: "virtual",
+            role: "member",
+            profile_id: profileRow.id,
+            presence_status: "simulated",
+          })
+          .select("id")
+          .single();
+        if (participantError) throw new Error(participantError.message);
+        const { error: prefsError } = await db.from("participant_preferences").insert({
+          session_id: sessionId,
+          participant_id: participant.id,
+          preferences: { likes: profile.likes, dislikes: profile.dislikes },
+          allergies: [],
+          dietary_restrictions: profile.diet ? [profile.diet] : [],
+        });
+        if (prefsError) throw new Error(prefsError.message);
+      }
+      await recordEvent(sessionId, "dinner.participants.seeded", { count: VIRTUAL_PROFILES.length });
+    });
+    await step.run("request-evaluation", async () => {
+      await inngest.send({
+        name: "dinner.recipe.evaluation.requested",
+        data: { sessionId, reason: "initial" },
+      });
+    });
+    return { seeded: VIRTUAL_PROFILES.length };
+  },
+);
+
+// Workflow C (minimal): snapshot -> deterministic engine -> persist proposals -> publish.
+export const evaluateRecipes = inngest.createFunction(
+  {
+    id: "evaluate-recipes",
+    triggers: [evaluationRequested],
+    concurrency: [{ limit: 10 }, { key: "event.data.sessionId", limit: 1 }],
+  },
+  async ({ event, step }) => {
+    const sessionId = event.data.sessionId;
+
+    const snapshot = await step.run("snapshot-session", async () => {
+      const db = adminClient();
+      const { data: session, error: sessionError } = await db
+        .from("dinner_sessions")
+        .select("engine_variant")
+        .eq("id", sessionId)
+        .single();
+      if (sessionError) throw new Error(sessionError.message);
+      const { data: ingredients, error: ingredientsError } = await db
+        .from("ingredients")
+        .select("ingredient_id, quantity")
+        .eq("session_id", sessionId)
+        .eq("status", "available");
+      if (ingredientsError) throw new Error(ingredientsError.message);
+      await setStatus(sessionId, "evaluating");
+      return {
+        variant: session.engine_variant as "A" | "B",
+        inventory: (ingredients ?? []).map((i) => ({
+          ingredientId: i.ingredient_id,
+          quantity: Number(i.quantity),
+        })),
+        constraints: await loadConstraints(sessionId),
+      };
+    });
+
+    const result = await step.run("run-engine", () =>
+      evaluateCatalog(catalog, snapshot.inventory, snapshot.constraints, snapshot.variant),
+    );
+
+    await step.run("persist-proposals", async () => {
+      const db = adminClient();
+      const { error: deleteError } = await db
+        .from("recipe_proposals")
+        .delete()
+        .eq("session_id", sessionId);
+      if (deleteError) throw new Error(deleteError.message);
+      const top = result.proposals.filter((p) => p.status === "proposed").slice(0, 5);
+      const rows = top.map((p) => {
+        const recipe = catalog.recipes.find((r) => r.id === p.recipeId)!;
+        return {
+          session_id: sessionId,
+          recipe_id: p.recipeId,
+          catalog_version: result.catalogVersion,
+          algorithm_version: result.algorithmVersion,
+          score: p.score,
+          evaluation_details: {
+            ...p,
+            category: recipe.category,
+            description: recipe.description,
+            difficulty: recipe.difficulty,
+            steps: recipe.steps,
+          },
+          missing_ingredients: p.missing,
+          substitutions: p.substitutionsApplied,
+          status: p.status,
+        };
+      });
+      if (rows.length > 0) {
+        const { error } = await db.from("recipe_proposals").insert(rows);
+        if (error) throw new Error(error.message);
+      }
+      await setStatus(sessionId, "proposals_ready");
+      await recordEvent(sessionId, "dinner.recipe.proposed", {
+        count: rows.length,
+        top: rows.map((r) => r.recipe_id),
+        variant: result.variant,
+      });
+    });
+
+    await step.run("publish", async () => {
+      await inngest.send({ name: "dinner.recipe.proposed", data: { sessionId } });
+    });
+
+    return { proposals: result.proposals.filter((p) => p.status === "proposed").length };
+  },
+);
+
+// Workflow D (minimal): fan-out virtual votes, wait for the captain to close, tally.
+export const runVoting = inngest.createFunction(
+  { id: "run-voting", triggers: [votingOpened] },
+  async ({ event, step }) => {
+    const sessionId = event.data.sessionId;
+
+    const topProposalId = await step.run("open-voting", async () => {
+      const db = adminClient();
+      const { data, error } = await db
+        .from("recipe_proposals")
+        .select("id")
+        .eq("session_id", sessionId)
+        .order("score", { ascending: false })
+        .limit(1)
+        .single();
+      if (error) throw new Error(error.message);
+      await setStatus(sessionId, "voting");
+      await recordEvent(sessionId, "dinner.voting.opened", {
+        proposalId: data.id,
+        deadline: event.data.deadline,
+      });
+      return data.id as string;
+    });
+
+    await step.run("fan-out-virtual-votes", async () => {
+      const db = adminClient();
+      const { data: virtuals, error } = await db
+        .from("participants")
+        .select("id")
+        .eq("session_id", sessionId)
+        .eq("participant_type", "virtual");
+      if (error) throw new Error(error.message);
+      await inngest.send(
+        (virtuals ?? []).map((p) => ({
+          name: "dinner.vote.requested",
+          data: { sessionId, participantId: p.id, proposalId: topProposalId },
+        })),
+      );
+    });
+
+    const closed = await step.waitForEvent("wait-for-close", {
+      event: votingClosed,
+      match: "data.sessionId",
+      timeout: "2m",
+    });
+
+    await step.run("tally-votes", async () => {
+      const db = adminClient();
+      const { data: votes, error } = await db
+        .from("votes")
+        .select("vote")
+        .eq("session_id", sessionId)
+        .eq("proposal_id", topProposalId)
+        .is("invalidated_at", null);
+      if (error) throw new Error(error.message);
+      const tally = { approve: 0, reject: 0, abstain: 0 };
+      for (const v of votes ?? []) tally[v.vote as keyof typeof tally] += 1;
+      const outcome =
+        tally.approve > tally.reject ? "approved" : tally.reject > tally.approve ? "rejected" : "tie";
+      await setStatus(sessionId, "voted");
+      await recordEvent(sessionId, "dinner.voting.tallied", {
+        ...tally,
+        outcome,
+        closedBy: closed === null ? "deadline" : "captain",
+        proposalId: topProposalId,
+      });
+    });
+
+    return { proposalId: topProposalId };
+  },
+);
+
+export const castVirtualVote = inngest.createFunction(
+  { id: "cast-virtual-vote", triggers: [voteRequested] },
+  async ({ event, step }) => {
+    const { sessionId, participantId, proposalId } = event.data;
+    await step.run("cast-vote", async () => {
+      const db = adminClient();
+      const { data: participant, error: participantError } = await db
+        .from("participants")
+        .select("profile_id, participant_profiles(voting_policy)")
+        .eq("id", participantId)
+        .single();
+      if (participantError) throw new Error(participantError.message);
+      const { data: proposal, error: proposalError } = await db
+        .from("recipe_proposals")
+        .select("evaluation_details")
+        .eq("id", proposalId)
+        .single();
+      if (proposalError) throw new Error(proposalError.message);
+      const { data: session, error: sessionError } = await db
+        .from("dinner_sessions")
+        .select("budget_limit, time_limit_minutes")
+        .eq("id", sessionId)
+        .single();
+      if (sessionError) throw new Error(sessionError.message);
+
+      const policy = (participant.participant_profiles as unknown as { voting_policy: { policy: string } })
+        .voting_policy.policy as Parameters<typeof virtualVote>[0];
+      const details = proposal.evaluation_details as Parameters<typeof virtualVote>[1];
+      const vote = virtualVote(policy, details, {
+        budgetLimit: Number(session.budget_limit),
+        timeLimitMinutes: session.time_limit_minutes,
+      });
+
+      const { data: existing } = await db
+        .from("votes")
+        .select("id")
+        .eq("proposal_id", proposalId)
+        .eq("participant_id", participantId)
+        .maybeSingle();
+      if (!existing) {
+        const { error } = await db.from("votes").insert({
+          session_id: sessionId,
+          proposal_id: proposalId,
+          participant_id: participantId,
+          vote,
+        });
+        if (error) throw new Error(error.message);
+      }
+      await recordEvent(sessionId, "dinner.vote.submitted", { participantId, proposalId, vote }, participantId);
+    });
+    return { voted: true };
+  },
+);
+
+// Workflow E (minimal): authority -> safety revalidation -> decision -> certificate.
+export const finalApproval = inngest.createFunction(
+  { id: "final-approval", triggers: [approvalRequested] },
+  async ({ event, step }) => {
+    const { sessionId, proposalId, participantId } = event.data;
+
+    await step.run("verify-authority", async () => {
+      const db = adminClient();
+      const { data: session, error } = await db
+        .from("dinner_sessions")
+        .select("captain_participant_id")
+        .eq("id", sessionId)
+        .single();
+      if (error) throw new Error(error.message);
+      if (session.captain_participant_id !== participantId) {
+        throw new NonRetriableError("Only the Dinner Captain can approve the final recipe.");
+      }
+    });
+
+    const proposal = await step.run("revalidate-critical", async () => {
+      const db = adminClient();
+      const { data: proposal, error } = await db
+        .from("recipe_proposals")
+        .select("recipe_id, evaluation_details")
+        .eq("id", proposalId)
+        .single();
+      if (error) throw new Error(error.message);
+      const constraints = await loadConstraints(sessionId);
+      const { data: ingredients, error: ingredientsError } = await db
+        .from("ingredients")
+        .select("ingredient_id, quantity")
+        .eq("session_id", sessionId)
+        .eq("status", "available");
+      if (ingredientsError) throw new Error(ingredientsError.message);
+      const result = evaluateCatalog(
+        catalog,
+        (ingredients ?? []).map((i) => ({ ingredientId: i.ingredient_id, quantity: Number(i.quantity) })),
+        constraints,
+      );
+      const fresh = result.proposals.find((p) => p.recipeId === proposal.recipe_id);
+      if (!fresh || fresh.status === "blocked") {
+        throw new NonRetriableError("Safety revalidation failed: recipe is blocked by a critical restriction.");
+      }
+      return proposal;
+    });
+
+    await step.run("persist-decision", async () => {
+      const db = adminClient();
+      const { data: existing } = await db
+        .from("decisions")
+        .select("id")
+        .eq("session_id", sessionId)
+        .maybeSingle();
+      if (!existing) {
+        const { error } = await db.from("decisions").insert({
+          session_id: sessionId,
+          proposal_id: proposalId,
+          decision: "approved",
+          decided_by: participantId,
+        });
+        if (error) throw new Error(error.message);
+      }
+      await setStatus(sessionId, "approved");
+    });
+
+    await step.run("issue-certificate", async () => {
+      const details = proposal.evaluation_details as { recipeName: string };
+      const certificateId = createHash("sha256")
+        .update(`${sessionId}:${proposalId}`)
+        .digest("hex")
+        .slice(0, 12)
+        .toUpperCase();
+      await recordEvent(
+        sessionId,
+        "dinner.certificate.issued",
+        {
+          certificateId,
+          recipeName: details.recipeName,
+          proposalId,
+          checks: ["authority-verified", "safety-revalidated", "decision-recorded"],
+          issuedAt: new Date().toISOString(),
+        },
+        participantId,
+      );
+    });
+
+    await step.run("close-operation", async () => {
+      await inngest.send({ name: "dinner.recipe.approved", data: { sessionId, proposalId } });
+    });
+
+    return { approved: true };
+  },
+);
+
+export const functions = [createDinner, evaluateRecipes, runVoting, castVirtualVote, finalApproval];
