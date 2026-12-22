@@ -390,3 +390,12 @@ label.check {
 .stamp.live {
   color: var(--accent);
 }
+
+.incident {
+  border: 1.5px solid var(--bad);
+  border-radius: 4px;
+  color: var(--bad);
+  background: #fdf3f3;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.85rem;
+}

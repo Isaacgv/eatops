@@ -3,11 +3,11 @@ import { adminClient } from "@/lib/db/admin";
 import { loadCatalog } from "@/lib/catalog/load";
 import {
   bumpVersion,
+  emitChange,
   fail,
   getSession,
   interruptVoting,
   json,
-  requestReevaluation,
   requireParticipant,
 } from "@/lib/api/helpers";
 
@@ -48,7 +48,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (session.status === "voting") {
     await interruptVoting(id, `ingredient added by ${me.display_name}`, me.id);
   }
-  await requestReevaluation(id, "ingredient-added");
+  await emitChange(id, "dinner.ingredient.added", "ingredient-added");
   return json({ ok: true }, 201);
 }
 
@@ -76,6 +76,6 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
   if (session.status === "voting") {
     await interruptVoting(id, `ingredient removed by ${me.display_name}`, me.id);
   }
-  await requestReevaluation(id, "ingredient-removed");
+  await emitChange(id, "dinner.ingredient.removed", "ingredient-removed");
   return json({ ok: true });
 }

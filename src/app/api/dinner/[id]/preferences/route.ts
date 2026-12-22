@@ -3,11 +3,11 @@ import { adminClient } from "@/lib/db/admin";
 import { allergenEnum } from "@/lib/catalog/schema";
 import {
   bumpVersion,
+  emitChange,
   fail,
   getSession,
   interruptVoting,
   json,
-  requestReevaluation,
   requireParticipant,
 } from "@/lib/api/helpers";
 
@@ -53,6 +53,6 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   if (session.status === "voting") {
     await interruptVoting(id, `preferences changed by ${me.display_name}`, me.id);
   }
-  await requestReevaluation(id, "preferences-updated");
+  await emitChange(id, "dinner.preferences.updated", "preferences-updated");
   return json({ ok: true });
 }

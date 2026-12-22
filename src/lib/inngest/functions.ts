@@ -3,80 +3,25 @@ import { NonRetriableError } from "inngest";
 import { adminClient } from "../db/admin";
 import { loadCatalog } from "../catalog/load";
 import { evaluateCatalog } from "../engine";
-import type { Constraints, ParticipantPreference } from "../engine/types";
 import { VIRTUAL_PROFILES, virtualVote } from "../domain/profiles";
 import { inngest } from "./client";
+import { loadConstraints, recordEvent, setStatus } from "./shared";
+import { inspectBudget, inspectSafety, inspectTime } from "./operations";
 import {
   approvalRequested,
   evaluationRequested,
   recipeApproved,
   recipeProposed,
+  sessionCancelled,
   sessionCreated,
   voteRequested,
   votingClosed,
   votingInterrupted,
   votingOpened,
+  votingTallied,
 } from "./events";
 
 const catalog = loadCatalog();
-
-async function recordEvent(
-  sessionId: string,
-  eventType: string,
-  payload: Record<string, unknown>,
-  actorId?: string,
-) {
-  const db = adminClient();
-  const { error } = await db.from("operation_events").insert({
-    session_id: sessionId,
-    event_type: eventType,
-    payload,
-    actor_id: actorId ?? null,
-  });
-  if (error) throw new Error(error.message);
-}
-
-async function setStatus(sessionId: string, status: string) {
-  const db = adminClient();
-  const { error } = await db.from("dinner_sessions").update({ status }).eq("id", sessionId);
-  if (error) throw new Error(error.message);
-}
-
-async function loadPreferences(sessionId: string): Promise<ParticipantPreference[]> {
-  const db = adminClient();
-  const { data, error } = await db
-    .from("participant_preferences")
-    .select("participant_id, preferences, allergies, dietary_restrictions")
-    .eq("session_id", sessionId);
-  if (error) throw new Error(error.message);
-  return (data ?? []).map((row) => {
-    const prefs = row.preferences as { likes?: string[]; dislikes?: string[] };
-    const diets = row.dietary_restrictions as string[];
-    return {
-      participantId: row.participant_id,
-      diet: diets[0] === "vegetarian" || diets[0] === "vegan" ? diets[0] : undefined,
-      allergies: row.allergies as ParticipantPreference["allergies"],
-      likes: prefs.likes ?? [],
-      dislikes: prefs.dislikes ?? [],
-    };
-  });
-}
-
-async function loadConstraints(sessionId: string): Promise<Constraints> {
-  const db = adminClient();
-  const { data: session, error } = await db
-    .from("dinner_sessions")
-    .select("servings, time_limit_minutes, budget_limit")
-    .eq("id", sessionId)
-    .single();
-  if (error) throw new Error(error.message);
-  return {
-    servings: session.servings,
-    timeLimitMinutes: session.time_limit_minutes,
-    budgetLimit: Number(session.budget_limit),
-    preferences: await loadPreferences(sessionId),
-  };
-}
 
 // Workflow A (minimal): the API persists session + captain synchronously; this run
 // seeds the virtual participants and kicks off the first evaluation.
@@ -86,6 +31,13 @@ export const createDinner = inngest.createFunction(
     const sessionId = event.data.sessionId;
     await step.run("seed-virtual-participants", async () => {
       const db = adminClient();
+      // Idempotency: a retry must not duplicate the virtual participants.
+      const { count } = await db
+        .from("participants")
+        .select("id", { count: "exact", head: true })
+        .eq("session_id", sessionId)
+        .eq("participant_type", "virtual");
+      if ((count ?? 0) >= VIRTUAL_PROFILES.length) return;
       for (const profile of VIRTUAL_PROFILES) {
         const { data: profileRow, error: profileError } = await db
           .from("participant_profiles")
@@ -140,6 +92,8 @@ export const evaluateRecipes = inngest.createFunction(
     id: "evaluate-recipes",
     triggers: [evaluationRequested],
     concurrency: [{ limit: 10 }, { key: "event.data.sessionId", limit: 1 }],
+    throttle: { limit: 30, period: "1m" },
+    priority: { run: "event.data.urgent == true ? 120 : 0" },
   },
   async ({ event, step }) => {
     const sessionId = event.data.sessionId;
@@ -173,8 +127,55 @@ export const evaluateRecipes = inngest.createFunction(
       evaluateCatalog(catalog, snapshot.inventory, snapshot.constraints, snapshot.variant),
     );
 
+    // Concepts 3 + 7: independent inspections as invoked functions with their own
+    // retries and throttle. A safety failure drops that candidate; the child's
+    // onFailure raises the visible incident.
+    const candidates = result.proposals.filter((p) => p.status === "proposed").slice(0, 3);
+    const declaredAllergies = [...new Set(snapshot.constraints.preferences.flatMap((p) => p.allergies))];
+    const diets = snapshot.constraints.preferences.flatMap((p) => (p.diet ? [p.diet] : []));
+    const safetyPassed: string[] = [];
+    for (const p of candidates) {
+      const input = {
+        sessionId,
+        recipeId: p.recipeId,
+        recipeName: p.recipeName,
+        allergens: p.allergens,
+        declaredAllergies,
+        vegetarian: p.vegetarian,
+        diets,
+        totalMinutes: p.totalMinutes,
+        timeLimitMinutes: snapshot.constraints.timeLimitMinutes,
+        estimatedCost: p.estimatedCost,
+        budgetLimit: snapshot.constraints.budgetLimit,
+      };
+      try {
+        await step.invoke(`safety-${p.recipeId}`, { function: inspectSafety, data: input });
+        safetyPassed.push(p.recipeId);
+      } catch {
+        // incident already recorded by inspect-safety onFailure
+      }
+      await step.invoke(`time-${p.recipeId}`, { function: inspectTime, data: input });
+      await step.invoke(`budget-${p.recipeId}`, { function: inspectBudget, data: input });
+    }
+
     await step.run("persist-proposals", async () => {
       const db = adminClient();
+      // A recipe that was proposed and is now blocked by a critical restriction raises
+      // an incident (e.g. an allergy declared after the first evaluation).
+      const { data: previous } = await db
+        .from("recipe_proposals")
+        .select("recipe_id")
+        .eq("session_id", sessionId)
+        .eq("status", "proposed");
+      const previousIds = new Set((previous ?? []).map((r) => r.recipe_id));
+      for (const p of result.proposals.filter((x) => x.status === "blocked" && previousIds.has(x.recipeId))) {
+        await recordEvent(sessionId, "dinner.incident.raised", {
+          department: "food-safety",
+          recipeId: p.recipeId,
+          recipeName: p.recipeName,
+          reason: p.reasons.find((r) => r.startsWith("Blocked")) ?? "blocked by a critical restriction",
+        });
+      }
       // Keep history: previous proposals become superseded instead of being deleted,
       // so invalidated votes remain traceable to the proposal they were cast on.
       const { error: supersedeError } = await db
@@ -183,7 +184,10 @@ export const evaluateRecipes = inngest.createFunction(
         .eq("session_id", sessionId)
         .eq("status", "proposed");
       if (supersedeError) throw new Error(supersedeError.message);
-      const top = result.proposals.filter((p) => p.status === "proposed").slice(0, 5);
+      const top = result.proposals
+        .filter((p) => p.status === "proposed")
+        .slice(0, 5)
+        .filter((p) => !candidates.some((c) => c.recipeId === p.recipeId) || safetyPassed.includes(p.recipeId));
       const rows = top.map((p) => {
         const recipe = catalog.recipes.find((r) => r.id === p.recipeId)!;
         return {
@@ -230,7 +234,10 @@ export const runVoting = inngest.createFunction(
   {
     id: "run-voting",
     triggers: [votingOpened],
-    cancelOn: [{ event: votingInterrupted, match: "data.sessionId" }],
+    cancelOn: [
+      { event: votingInterrupted, match: "data.sessionId" },
+      { event: sessionCancelled, match: "data.sessionId" },
+    ],
   },
   async ({ event, step }) => {
     const sessionId = event.data.sessionId;
@@ -305,6 +312,10 @@ export const runVoting = inngest.createFunction(
         outcome,
         closedBy: closed === null ? "deadline" : "captain",
         proposalId: topProposalId,
+      });
+      await inngest.send({
+        name: "dinner.voting.tallied",
+        data: { sessionId, proposalId: topProposalId, outcome },
       });
     });
 
@@ -460,4 +471,4 @@ export const finalApproval = inngest.createFunction(
   },
 );
 
-export const functions = [createDinner, evaluateRecipes, runVoting, castVirtualVote, finalApproval];
+export const coreFunctions = [createDinner, evaluateRecipes, runVoting, castVirtualVote, finalApproval];

@@ -42,11 +42,14 @@ export async function bumpVersion(sessionId: string, expectedVersion: number): P
   return (data ?? []).length > 0;
 }
 
-export async function requestReevaluation(sessionId: string, reason: string) {
-  await inngest.send({
-    name: "dinner.recipe.evaluation.requested",
-    data: { sessionId, reason },
-  });
+// Domain change events feed schedule-reevaluation, which debounces bursts (concept 8)
+// before requesting a single evaluation.
+export async function emitChange(
+  sessionId: string,
+  name: "dinner.ingredient.added" | "dinner.ingredient.removed" | "dinner.preferences.updated",
+  reason: string,
+) {
+  await inngest.send({ name, data: { sessionId, reason } });
 }
 
 // A substantial change during voting invalidates the ballots and cancels the voting run

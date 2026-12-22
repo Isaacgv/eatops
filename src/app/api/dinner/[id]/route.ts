@@ -15,7 +15,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     db.from("recipe_proposals").select("*").eq("session_id", id).eq("status", "proposed").order("score", { ascending: false }),
     db.from("votes").select("proposal_id, participant_id, vote, invalidated_at").eq("session_id", id),
     db.from("decisions").select("*").eq("session_id", id).maybeSingle(),
-    db.from("operation_events").select("event_type, payload, created_at").eq("session_id", id).order("created_at", { ascending: false }).limit(25),
+    db.from("operation_events").select("event_type, payload, created_at").eq("session_id", id).order("created_at", { ascending: false }).limit(50),
     db.from("participant_preferences").select("preferences, allergies, dietary_restrictions").eq("session_id", id).eq("participant_id", me.id).maybeSingle(),
   ]);
 

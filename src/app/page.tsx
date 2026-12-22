@@ -36,6 +36,27 @@ export default function Home() {
     router.push(`/dinner/${data.sessionId}`);
   }
 
+  async function startDemo(scenario: string) {
+    setBusy(true);
+    setError(null);
+    const res = await fetch("/api/demo", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ scenario }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setError(data.error ?? "Could not start the demo scenario.");
+      setBusy(false);
+      return;
+    }
+    storeParticipant(data.sessionId, {
+      participantId: data.participantId,
+      realtimeToken: data.realtimeToken,
+    });
+    router.push(`/dinner/${data.sessionId}`);
+  }
+
   return (
     <main className="landing">
       <p className="kicker">Department of Domestic Operations</p>
@@ -78,7 +99,11 @@ export default function Home() {
             {busy ? "Filing…" : mode === "solo" ? "Try it yourself" : "Create & invite friends"}
           </button>
           <Link href="/join"><button>Join with a code</button></Link>
-          <button disabled title="Arrives in Fase 5">Explore a demo scenario</button>
+        </div>
+        <div className="actions">
+          <button disabled={busy} onClick={() => startDemo("normal-dinner")}>Demo: Normal Dinner</button>
+          <button disabled={busy} onClick={() => startDemo("allergy-detected")}>Demo: Allergy Detected</button>
+          <button disabled={busy} onClick={() => startDemo("last-minute-changes")}>Demo: Last-minute Changes</button>
         </div>
         <p className="fineprint">
           {mode === "solo"

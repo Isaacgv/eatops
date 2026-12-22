@@ -184,6 +184,22 @@ export default function DinnerTower() {
     }
   }, [state?.yourPreferences]);
 
+  const telemetrySent = useRef<Record<string, boolean>>({});
+  useEffect(() => {
+    if (!stored || !state) return;
+    const send = (kind: string) => {
+      if (telemetrySent.current[kind]) return;
+      telemetrySent.current[kind] = true;
+      fetch(`/api/dinner/${id}/telemetry`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-participant-id": stored.participantId },
+        body: JSON.stringify({ kind }),
+      });
+    };
+    if (state.proposals.length > 0) send("proposal.viewed");
+    if (state.certificate) send("certificate.viewed");
+  }, [id, stored, state]);
+
   async function act(path: string, method: string, body?: Record<string, unknown>) {
     if (!stored) return;
     setError(null);
@@ -216,6 +232,7 @@ export default function DinnerTower() {
   const approvedProposal = proposals.find((p) => p.id === certificate?.proposalId) ?? proposals[0];
   const invalidated = votes.filter((v) => v.invalidated_at);
   const lastInvalidation = [...events].reverse().find((e) => e.event_type === "dinner.votes.invalidated");
+  const incident = [...events].reverse().find((e) => e.event_type === "dinner.incident.raised");
   const myVote = votes.find((v) => v.participant_id === state.you && v.proposal_id === topProposal?.id && !v.invalidated_at);
 
   function voteCount(proposalId: string, vote: string) {
@@ -240,6 +257,14 @@ export default function DinnerTower() {
         </div>
       </header>
       <p className="status-line">{STATUS_TEXT[session.status] ?? session.status}</p>
+      {session.mode === "demo" && (
+        <p className="fineprint">Demo scenario — simulated participants and prepared data; the workflows run for real.</p>
+      )}
+      {incident && (
+        <p className="incident">
+          ⚠ {String(incident.payload.department)} incident: {String(incident.payload.recipeName)} — {String(incident.payload.reason)}
+        </p>
+      )}
       {error && <p className="error">{error}</p>}
 
       <section className="participants">
