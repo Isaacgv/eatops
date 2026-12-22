@@ -6,7 +6,7 @@ const DEV = "http://localhost:8288";
 async function api(path, method = "GET", body, pid) {
   const res = await fetch(BASE + path, {
     method,
-    headers: { "content-type": "application/json", ...(pid ? { "x-participant-id": pid } : {}) },
+    headers: { "content-type": "application/json", ...(pid ? { authorization: `Bearer ${pid}` } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
@@ -56,7 +56,7 @@ function check(name, okFlag, detail = "") {
 
 // Solo flow to approval.
 const s = await ok("/api/dinner", "POST", { captainName: "Proof", servings: 4, timeLimitMinutes: 60, budgetLimit: 20, mode: "solo" });
-const id = s.sessionId, pid = s.participantId;
+const id = s.sessionId, pid = s.realtimeToken;
 await waitForStatus(id, pid, ["proposals_ready"]);
 for (const [i, q] of [["spaghetti", 400], ["canned-tomato", 600], ["onion", 1], ["garlic", 4], ["olive-oil", 40], ["parmesan", 40], ["basil", 8]]) {
   await mutate(id, "/ingredients", "POST", { ingredientId: i, quantity: q }, pid);
@@ -92,9 +92,9 @@ check("deterministic evaluations registered", proof.evaluations.some((e) => e.ev
 
 // Allergy demo: Food Safety Department must end blocked.
 const demo = await ok("/api/demo", "POST", { scenario: "allergy-detected" });
-await waitForStatus(demo.sessionId, demo.participantId, ["approved"], 180000);
+await waitForStatus(demo.sessionId, demo.realtimeToken, ["approved"], 180000);
 await sleep(2000);
-const demoProof = await ok(`/api/dinner/${demo.sessionId}/proof`, "GET", undefined, demo.participantId);
+const demoProof = await ok(`/api/dinner/${demo.sessionId}/proof`, "GET", undefined, demo.realtimeToken);
 // Food Safety inspects many recipes; the pesto blocking is captured as an incident
 // (the department's final state is the last inspection, which clears the approved recipe).
 const pestoIncident = demoProof.incidents.some((i) => i.payload?.recipeId === "pesto-pasta");

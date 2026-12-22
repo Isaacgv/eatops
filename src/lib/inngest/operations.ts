@@ -30,8 +30,9 @@ export const inspectSafety = inngest.createFunction(
     id: "inspect-safety",
     triggers: [inspectionInvoked],
     retries: 3,
-    onFailure: async ({ event, error, step, runId }) => {
+    onFailure: async ({ event, error, step }) => {
       const original = event.data.event.data;
+      const failedRunId = event.data.run_id;
       await step.run("record-incident", async () => {
         await recordEvent(original.sessionId, "dinner.incident.raised", {
           department: "food-safety",
@@ -40,14 +41,16 @@ export const inspectSafety = inngest.createFunction(
           reason: error.message,
         });
         await recordDepartment(original.sessionId, "Food Safety Department", "blocked", `${original.recipeName}: ${error.message}`);
-        await recordRun(original.sessionId, runId, "inspect-safety", "failed", { recipeId: original.recipeId, reason: error.message });
+        await recordRun(original.sessionId, failedRunId, "inspect-safety", "failed", { recipeId: original.recipeId, reason: error.message });
       });
     },
   },
   async ({ event, step, runId }) => {
     const d = event.data;
-    await recordRun(d.sessionId, runId, "inspect-safety", "running");
-    await recordDepartment(d.sessionId, "Food Safety Department", "running", `checking ${d.recipeName}`);
+    await step.run("record-start", async () => {
+      await recordRun(d.sessionId, runId, "inspect-safety", "running");
+      await recordDepartment(d.sessionId, "Food Safety Department", "running", `checking ${d.recipeName}`);
+    });
     const out = await step.run("check-safety", () => {
       const hit = d.allergens.filter((a) => d.declaredAllergies.includes(a));
       if (hit.length > 0) {
@@ -58,8 +61,10 @@ export const inspectSafety = inngest.createFunction(
       }
       return { ok: true, recipeId: d.recipeId };
     });
-    await recordDepartment(d.sessionId, "Food Safety Department", "completed", `${d.recipeName} cleared`);
-    await recordRun(d.sessionId, runId, "inspect-safety", "completed", { recipeId: d.recipeId });
+    await step.run("record-end", async () => {
+      await recordDepartment(d.sessionId, "Food Safety Department", "completed", `${d.recipeName} cleared`);
+      await recordRun(d.sessionId, runId, "inspect-safety", "completed", { recipeId: d.recipeId });
+    });
     return out;
   },
 );
@@ -74,15 +79,19 @@ export const inspectTime = inngest.createFunction(
   },
   async ({ event, step, runId }) => {
     const d = event.data;
-    await recordRun(d.sessionId, runId, "inspect-time", "running");
-    await recordDepartment(d.sessionId, "Time Management Office", "running", `checking ${d.recipeName}`);
+    await step.run("record-start", async () => {
+      await recordRun(d.sessionId, runId, "inspect-time", "running");
+      await recordDepartment(d.sessionId, "Time Management Office", "running", `checking ${d.recipeName}`);
+    });
     const out = await step.run("check-time", () => ({
       ok: d.totalMinutes <= d.timeLimitMinutes,
       recipeId: d.recipeId,
       marginMinutes: d.timeLimitMinutes - d.totalMinutes,
     }));
-    await recordDepartment(d.sessionId, "Time Management Office", "completed", `${d.recipeName}: ${out.marginMinutes} min margin`);
-    await recordRun(d.sessionId, runId, "inspect-time", "completed", { recipeId: d.recipeId, ok: out.ok });
+    await step.run("record-end", async () => {
+      await recordDepartment(d.sessionId, "Time Management Office", "completed", `${d.recipeName}: ${out.marginMinutes} min margin`);
+      await recordRun(d.sessionId, runId, "inspect-time", "completed", { recipeId: d.recipeId, ok: out.ok });
+    });
     return out;
   },
 );
@@ -97,15 +106,19 @@ export const inspectBudget = inngest.createFunction(
   },
   async ({ event, step, runId }) => {
     const d = event.data;
-    await recordRun(d.sessionId, runId, "inspect-budget", "running");
-    await recordDepartment(d.sessionId, "Budget Control", "running", `checking ${d.recipeName}`);
+    await step.run("record-start", async () => {
+      await recordRun(d.sessionId, runId, "inspect-budget", "running");
+      await recordDepartment(d.sessionId, "Budget Control", "running", `checking ${d.recipeName}`);
+    });
     const out = await step.run("check-budget", () => ({
       ok: d.estimatedCost <= d.budgetLimit,
       recipeId: d.recipeId,
       overBy: Math.max(0, d.estimatedCost - d.budgetLimit),
     }));
-    await recordDepartment(d.sessionId, "Budget Control", out.ok ? "completed" : "blocked", `${d.recipeName}: ${out.ok ? "within budget" : `over by ${out.overBy} EUR`}`);
-    await recordRun(d.sessionId, runId, "inspect-budget", "completed", { recipeId: d.recipeId, ok: out.ok });
+    await step.run("record-end", async () => {
+      await recordDepartment(d.sessionId, "Budget Control", out.ok ? "completed" : "blocked", `${d.recipeName}: ${out.ok ? "within budget" : `over by ${out.overBy} EUR`}`);
+      await recordRun(d.sessionId, runId, "inspect-budget", "completed", { recipeId: d.recipeId, ok: out.ok });
+    });
     return out;
   },
 );
@@ -260,13 +273,14 @@ export const startDemoScenario = inngest.createFunction(
       await inngest.send({ name: "dinner.ingredient.added", data: { sessionId, reason } });
     }
 
-    // Wait for a proposals_ready state that actually reflects the stocked fridge
-    // (the initial empty-fridge evaluation also emits recipeProposed).
+    // Wait for the evaluation triggered by our own change. The initial evaluation must be
+    // ignored even when it already saw the stocked fridge: the debounced one still follows
+    // and would supersede the proposal being voted on.
     async function waitForGoodProposals(label: string) {
       for (let i = 0; i < 4; i++) {
         await step.waitForEvent(`wait-proposals-${label}-${i}`, {
           event: recipeProposed,
-          match: "data.sessionId",
+          if: "async.data.sessionId == event.data.sessionId && async.data.reason != 'initial'",
           timeout: "2m",
         });
         const ok = await step.run(`verify-proposals-${label}-${i}`, async () => {
@@ -339,27 +353,20 @@ export const startDemoScenario = inngest.createFunction(
     await step.run("close-voting", () =>
       inngest.send({ name: "dinner.voting.closed", data: { sessionId } }),
     );
-    await step.waitForEvent("wait-for-tally", {
+    const tallied = await step.waitForEvent("wait-for-tally", {
       event: votingTallied,
       match: "data.sessionId",
       timeout: "2m",
     });
-    await step.run("approve", async () => {
-      const db = adminClient();
-      const { data: top } = await db
-        .from("recipe_proposals")
-        .select("id")
-        .eq("session_id", sessionId)
-        .eq("status", "proposed")
-        .order("score", { ascending: false })
-        .limit(1)
-        .single();
-      if (!top) throw new Error("no proposal to approve");
-      await inngest.send({
+    if (!tallied || tallied.data.outcome === "rejected") {
+      throw new Error(`demo voting did not produce an approvable recipe (${scenario})`);
+    }
+    await step.run("approve", () =>
+      inngest.send({
         name: "dinner.approval.requested",
-        data: { sessionId, proposalId: top.id, participantId: captainId },
-      });
-    });
+        data: { sessionId, proposalId: tallied.data.proposalId, participantId: captainId },
+      }),
+    );
     const approved = await step.waitForEvent("wait-for-approved", {
       event: recipeApproved,
       match: "data.sessionId",

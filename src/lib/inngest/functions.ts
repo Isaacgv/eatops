@@ -5,7 +5,15 @@ import { loadCatalog } from "../catalog/load";
 import { evaluateCatalog } from "../engine";
 import { VIRTUAL_PROFILES, virtualVote } from "../domain/profiles";
 import { inngest } from "./client";
-import { loadConstraints, recordDepartment, recordEvent, recordRun, setStatus } from "./shared";
+import {
+  approvalBlocker,
+  isClosed,
+  loadConstraints,
+  recordDepartment,
+  recordEvent,
+  recordRun,
+  setStatus,
+} from "./shared";
 import { inspectBudget, inspectSafety, inspectTime } from "./operations";
 import {
   approvalRequested,
@@ -23,13 +31,16 @@ import {
 
 const catalog = loadCatalog();
 
+// Every write lives inside step.run: code outside steps runs again each time Inngest
+// resumes the function, which would duplicate events.
+
 // Workflow A (minimal): the API persists session + captain synchronously; this run
 // seeds the virtual participants and kicks off the first evaluation.
 export const createDinner = inngest.createFunction(
   { id: "create-dinner", triggers: [sessionCreated] },
   async ({ event, step, runId }) => {
     const sessionId = event.data.sessionId;
-    await recordRun(sessionId, runId, "create-dinner", "running");
+    await step.run("record-start", () => recordRun(sessionId, runId, "create-dinner", "running"));
     await step.run("seed-virtual-participants", async () => {
       const db = adminClient();
       // Idempotency: a retry must not duplicate the virtual participants.
@@ -83,7 +94,9 @@ export const createDinner = inngest.createFunction(
         data: { sessionId, reason: "initial" },
       });
     });
-    await recordRun(sessionId, runId, "create-dinner", "completed", { seeded: VIRTUAL_PROFILES.length });
+    await step.run("record-end", () =>
+      recordRun(sessionId, runId, "create-dinner", "completed", { seeded: VIRTUAL_PROFILES.length }),
+    );
     return { seeded: VIRTUAL_PROFILES.length };
   },
 );
@@ -99,13 +112,16 @@ export const evaluateRecipes = inngest.createFunction(
   },
   async ({ event, step, runId, attempt }) => {
     const sessionId = event.data.sessionId;
-    await recordRun(sessionId, runId, "evaluate-recipes", "running", { attempt, reason: event.data.reason });
+    await step.run("record-start", () =>
+      recordRun(sessionId, runId, "evaluate-recipes", "running", { attempt, reason: event.data.reason }),
+    );
 
     const snapshot = await step.run("snapshot-session", async () => {
+      if (await isClosed(sessionId)) return null;
       const db = adminClient();
       const { data: session, error: sessionError } = await db
         .from("dinner_sessions")
-        .select("engine_variant")
+        .select("engine_variant, version")
         .eq("id", sessionId)
         .single();
       if (sessionError) throw new Error(sessionError.message);
@@ -119,6 +135,7 @@ export const evaluateRecipes = inngest.createFunction(
       await recordDepartment(sessionId, "Ingredient Intelligence", "completed", `${ingredients?.length ?? 0} ingredients validated`);
       return {
         variant: session.engine_variant as "A" | "B",
+        version: session.version as number,
         inventory: (ingredients ?? []).map((i) => ({
           ingredientId: i.ingredient_id,
           quantity: Number(i.quantity),
@@ -127,17 +144,26 @@ export const evaluateRecipes = inngest.createFunction(
       };
     });
 
-    await recordDepartment(sessionId, "Recipe Selection Bureau", "running", "scoring candidates");
-    const result = await step.run("run-engine", () =>
-      evaluateCatalog(catalog, snapshot.inventory, snapshot.constraints, snapshot.variant),
-    );
+    if (!snapshot) {
+      await step.run("record-skipped", () =>
+        recordRun(sessionId, runId, "evaluate-recipes", "completed", { attempt, skipped: "operation closed" }),
+      );
+      return { proposals: 0 };
+    }
+
+    const result = await step.run("run-engine", async () => {
+      await recordDepartment(sessionId, "Recipe Selection Bureau", "running", "scoring candidates");
+      return evaluateCatalog(catalog, snapshot.inventory, snapshot.constraints, snapshot.variant);
+    });
     const proposedCount = result.proposals.filter((p) => p.status === "proposed").length;
     const blockedCount = result.proposals.filter((p) => p.status === "blocked").length;
     const subsCount = result.proposals.reduce((n, p) => n + p.substitutionsApplied.length, 0);
-    await recordDepartment(sessionId, "Recipe Selection Bureau", "completed", `${proposedCount} proposed, ${blockedCount} blocked`);
-    await recordDepartment(sessionId, "Preference Affairs", "completed", "preferences applied to scoring");
-    await recordDepartment(sessionId, "Substitution Authority", "completed", `${subsCount} substitutions applied`);
-    await recordDepartment(sessionId, "Nutrition Committee", "completed", "nutrition estimated per recipe");
+    await step.run("record-selection", async () => {
+      await recordDepartment(sessionId, "Recipe Selection Bureau", "completed", `${proposedCount} proposed, ${blockedCount} blocked`);
+      await recordDepartment(sessionId, "Preference Affairs", "completed", "preferences applied to scoring");
+      await recordDepartment(sessionId, "Substitution Authority", "completed", `${subsCount} substitutions applied`);
+      await recordDepartment(sessionId, "Nutrition Committee", "completed", "nutrition estimated per recipe");
+    });
 
     // Concept 12: register deterministic evaluations through the official scoring API.
     await step.score("eval-safety", { name: "safety-compliance", value: blockedCount === 0 });
@@ -186,6 +212,7 @@ export const evaluateRecipes = inngest.createFunction(
     }
 
     await step.run("persist-proposals", async () => {
+      if (await isClosed(sessionId)) return;
       const db = adminClient();
       // A recipe that was proposed and is now blocked by a critical restriction raises
       // an incident (e.g. an allergy declared after the first evaluation).
@@ -239,7 +266,15 @@ export const evaluateRecipes = inngest.createFunction(
         const { error } = await db.from("recipe_proposals").insert(rows);
         if (error) throw new Error(error.message);
       }
-      await setStatus(sessionId, "proposals_ready");
+      // If the operation changed while this run was computing, another evaluation is already
+      // on its way: stay in "evaluating" so nobody votes on outdated proposals.
+      const { data: current, error: currentError } = await db
+        .from("dinner_sessions")
+        .select("version")
+        .eq("id", sessionId)
+        .single();
+      if (currentError) throw new Error(currentError.message);
+      if (current.version === snapshot.version) await setStatus(sessionId, "proposals_ready");
       await recordEvent(sessionId, "dinner.recipe.proposed", {
         count: rows.length,
         top: rows.map((r) => r.recipe_id),
@@ -248,10 +283,12 @@ export const evaluateRecipes = inngest.createFunction(
     });
 
     await step.run("publish", async () => {
-      await inngest.send({ name: "dinner.recipe.proposed", data: { sessionId } });
+      await inngest.send({ name: "dinner.recipe.proposed", data: { sessionId, reason: event.data.reason } });
     });
 
-    await recordRun(sessionId, runId, "evaluate-recipes", "completed", { attempt, proposals: proposedCount });
+    await step.run("record-end", () =>
+      recordRun(sessionId, runId, "evaluate-recipes", "completed", { attempt, proposals: proposedCount }),
+    );
     return { proposals: proposedCount };
   },
 );
@@ -269,9 +306,7 @@ export const runVoting = inngest.createFunction(
   },
   async ({ event, step, runId }) => {
     const sessionId = event.data.sessionId;
-    await recordRun(sessionId, runId, "run-voting", "running");
-    await recordDepartment(sessionId, "Democratic Review Board", "running", "voting open");
-
+    await step.run("record-start", () => recordRun(sessionId, runId, "run-voting", "running"));
     const topProposalId = await step.run("open-voting", async () => {
       const db = adminClient();
       const { data, error } = await db
@@ -284,6 +319,7 @@ export const runVoting = inngest.createFunction(
         .single();
       if (error) throw new Error(error.message);
       await setStatus(sessionId, "voting");
+      await recordDepartment(sessionId, "Democratic Review Board", "running", "voting open");
       await recordEvent(sessionId, "dinner.voting.opened", {
         proposalId: data.id,
         deadline: event.data.deadline,
@@ -336,7 +372,15 @@ export const runVoting = inngest.createFunction(
       for (const v of votes ?? []) tally[v.vote as keyof typeof tally] += 1;
       const outcome =
         tally.approve > tally.reject ? "approved" : tally.reject > tally.approve ? "rejected" : "tie";
-      await setStatus(sessionId, "voted");
+      if (outcome === "rejected") {
+        // Drop the rejected recipe so the captain can open voting on the next candidate.
+        const { error: rejectError } = await db
+          .from("recipe_proposals")
+          .update({ status: "rejected" })
+          .eq("id", topProposalId);
+        if (rejectError) throw new Error(rejectError.message);
+      }
+      await setStatus(sessionId, outcome === "rejected" ? "proposals_ready" : "voted");
       await recordEvent(sessionId, "dinner.voting.tallied", {
         ...tally,
         outcome,
@@ -350,7 +394,9 @@ export const runVoting = inngest.createFunction(
       await recordDepartment(sessionId, "Democratic Review Board", "completed", `result: ${outcome}`);
     });
 
-    await recordRun(sessionId, runId, "run-voting", "completed", { proposalId: topProposalId });
+    await step.run("record-end", () =>
+      recordRun(sessionId, runId, "run-voting", "completed", { proposalId: topProposalId }),
+    );
     return { proposalId: topProposalId };
   },
 );
@@ -359,7 +405,7 @@ export const castVirtualVote = inngest.createFunction(
   { id: "cast-virtual-vote", triggers: [voteRequested] },
   async ({ event, step, runId }) => {
     const { sessionId, participantId, proposalId } = event.data;
-    await recordRun(sessionId, runId, "cast-virtual-vote", "running");
+    await step.run("record-start", () => recordRun(sessionId, runId, "cast-virtual-vote", "running"));
     await step.run("cast-vote", async () => {
       const db = adminClient();
       const { data: participant, error: participantError } = await db
@@ -406,20 +452,33 @@ export const castVirtualVote = inngest.createFunction(
       }
       await recordEvent(sessionId, "dinner.vote.submitted", { participantId, proposalId, vote }, participantId);
     });
-    await recordRun(sessionId, runId, "cast-virtual-vote", "completed", { participantId, proposalId });
+    await step.run("record-end", () =>
+      recordRun(sessionId, runId, "cast-virtual-vote", "completed", { participantId, proposalId }),
+    );
     return { voted: true };
   },
 );
 
 // Workflow E (minimal): authority -> safety revalidation -> decision -> certificate.
 export const finalApproval = inngest.createFunction(
-  { id: "final-approval", triggers: [approvalRequested] },
+  {
+    id: "final-approval",
+    triggers: [approvalRequested],
+    onFailure: async ({ event, error, step }) => {
+      const { sessionId, proposalId } = event.data.event.data;
+      const failedRunId = event.data.run_id;
+      await step.run("record-failure", async () => {
+        await recordRun(sessionId, failedRunId, "final-approval", "failed", { proposalId, reason: error.message });
+        await recordDepartment(sessionId, "Executive Approval", "failed", error.message);
+        await recordEvent(sessionId, "dinner.approval.failed", { proposalId, reason: error.message });
+      });
+    },
+  },
   async ({ event, step, runId }) => {
     const { sessionId, proposalId, participantId } = event.data;
-    await recordRun(sessionId, runId, "final-approval", "running");
-    await recordDepartment(sessionId, "Executive Approval", "running", "verifying captain authority");
-
+    await step.run("record-start", () => recordRun(sessionId, runId, "final-approval", "running"));
     await step.run("verify-authority", async () => {
+      await recordDepartment(sessionId, "Executive Approval", "running", "verifying captain authority");
       const db = adminClient();
       const { data: session, error } = await db
         .from("dinner_sessions")
@@ -431,6 +490,11 @@ export const finalApproval = inngest.createFunction(
         throw new NonRetriableError("Only the Dinner Captain can approve the final recipe.");
       }
       await recordDepartment(sessionId, "Executive Approval", "completed", "captain authority verified");
+    });
+
+    await step.run("check-vote-result", async () => {
+      const blocker = await approvalBlocker(sessionId, proposalId);
+      if (blocker) throw new NonRetriableError(blocker);
     });
 
     const proposal = await step.run("revalidate-critical", async () => {
@@ -496,7 +560,7 @@ export const finalApproval = inngest.createFunction(
           certificateId,
           recipeName: details.recipeName,
           proposalId,
-          checks: ["authority-verified", "safety-revalidated", "decision-recorded"],
+          checks: ["authority-verified", "vote-verified", "safety-revalidated", "decision-recorded"],
           issuedAt: new Date().toISOString(),
         },
         participantId,
@@ -507,7 +571,9 @@ export const finalApproval = inngest.createFunction(
       await inngest.send({ name: "dinner.recipe.approved", data: { sessionId, proposalId } });
     });
 
-    await recordRun(sessionId, runId, "final-approval", "completed", { proposalId });
+    await step.run("record-end", () =>
+      recordRun(sessionId, runId, "final-approval", "completed", { proposalId }),
+    );
     return { approved: true };
   },
 );

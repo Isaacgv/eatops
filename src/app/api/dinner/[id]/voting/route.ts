@@ -11,7 +11,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const { id } = await params;
   const session = await getSession(id);
   if (!session) return fail("Dinner operation not found.", 404);
-  const me = await requireParticipant(id, req.headers.get("x-participant-id"));
+  const me = await requireParticipant(id, req);
   if (!me) return fail("Not a participant of this operation.", 403);
   if (me.role !== "captain") return fail("Only the Dinner Captain can run the Review Board.", 403);
   const parsed = votingSchema.safeParse(await req.json().catch(() => null));

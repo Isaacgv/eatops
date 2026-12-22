@@ -8,7 +8,7 @@ const SERVICE = process.env.SUPABASE_SERVICE_ROLE_KEY;
 async function api(path, method = "GET", body, pid) {
   const res = await fetch(BASE + path, {
     method,
-    headers: { "content-type": "application/json", ...(pid ? { "x-participant-id": pid } : {}) },
+    headers: { "content-type": "application/json", ...(pid ? { authorization: `Bearer ${pid}` } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
@@ -67,7 +67,7 @@ function check(name, okFlag, detail = "") {
 // 1. Debounce (concept 8): 3 rapid adds -> ONE re-evaluation.
 const solo = await ok("/api/dinner", "POST", { captainName: "Deb", servings: 4, timeLimitMinutes: 60, budgetLimit: 20, mode: "solo" });
 const sid = solo.sessionId;
-const pid = solo.participantId;
+const pid = solo.realtimeToken;
 await waitForStatus(sid, pid, ["proposals_ready"]);
 for (const [ingredientId, quantity] of [["spaghetti", 400], ["canned-tomato", 600], ["olive-oil", 40]]) {
   await mutate(sid, "/ingredients", "POST", { ingredientId, quantity }, pid);
@@ -120,16 +120,17 @@ if (SERVICE) {
 const s1 = await ok("/api/dinner", "POST", { captainName: "Iso1", servings: 4, timeLimitMinutes: 60, budgetLimit: 20, mode: "solo" });
 const s2 = await ok("/api/dinner", "POST", { captainName: "Iso2", servings: 4, timeLimitMinutes: 60, budgetLimit: 20, mode: "solo" });
 await Promise.all([
-  (async () => { for (const [i, q] of [["spaghetti", 400], ["canned-tomato", 600], ["onion", 1], ["garlic", 4], ["olive-oil", 40]]) await mutate(s1.sessionId, "/ingredients", "POST", { ingredientId: i, quantity: q }, s1.participantId); })(),
-  (async () => { for (const [i, q] of [["rice", 320], ["egg", 8], ["carrot", 2], ["soy-sauce", 40], ["olive-oil", 40], ["onion", 1]]) await mutate(s2.sessionId, "/ingredients", "POST", { ingredientId: i, quantity: q }, s2.participantId); })(),
+  (async () => { for (const [i, q] of [["spaghetti", 400], ["canned-tomato", 600], ["onion", 1], ["garlic", 4], ["olive-oil", 40]]) await mutate(s1.sessionId, "/ingredients", "POST", { ingredientId: i, quantity: q }, s1.realtimeToken); })(),
+  (async () => { for (const [i, q] of [["rice", 320], ["egg", 8], ["carrot", 2], ["soy-sauce", 40], ["olive-oil", 40], ["onion", 1]]) await mutate(s2.sessionId, "/ingredients", "POST", { ingredientId: i, quantity: q }, s2.realtimeToken); })(),
 ]);
-const [r1, r2] = await Promise.all([waitForStatus(s1.sessionId, s1.participantId, ["proposals_ready"]), waitForStatus(s2.sessionId, s2.participantId, ["proposals_ready"])]);
+const [r1, r2] = await Promise.all([waitForStatus(s1.sessionId, s1.realtimeToken, ["proposals_ready"]), waitForStatus(s2.sessionId, s2.realtimeToken, ["proposals_ready"])]);
 check("concurrent sessions isolated", r1.proposals[0]?.recipe_id === "spaghetti-tomato" && r2.proposals[0]?.recipe_id === "fried-rice", `tops=${r1.proposals[0]?.recipe_id},${r2.proposals[0]?.recipe_id}`);
 
 // 7. Demo scenarios (workflow F): real events, durable waits, certificate at the end.
-for (const scenario of ["normal-dinner", "allergy-detected", "last-minute-changes"]) {
+// The scenarios are independent sessions, so they run concurrently.
+await Promise.all(["normal-dinner", "allergy-detected", "last-minute-changes"].map(async (scenario) => {
   const demo = await ok("/api/demo", "POST", { scenario });
-  const final = await waitForStatus(demo.sessionId, demo.participantId, ["approved"], 180000);
+  const final = await waitForStatus(demo.sessionId, demo.realtimeToken, ["approved"], 180000);
   check(`demo ${scenario} completes with certificate`, Boolean(final.certificate?.certificateId), final.certificate?.certificateId);
   if (scenario === "allergy-detected") {
     const inc = await dbIncidents(demo.sessionId);
@@ -140,7 +141,7 @@ for (const scenario of ["normal-dinner", "allergy-detected", "last-minute-change
     const burstEvals = events.filter((e) => e.name === "dinner.recipe.evaluation.requested" && e.data.sessionId === demo.sessionId && e.data.reason === "demo-burst").length;
     check("last-minute demo debounces burst to 1 evaluation", burstEvals === 1, `burstEvals=${burstEvals}`);
   }
-}
+}));
 
 console.log(results.every(Boolean) ? "WORKFLOWS SMOKE: ALL PASS" : "WORKFLOWS SMOKE: FAILURES");
 process.exit(results.every(Boolean) ? 0 : 1);

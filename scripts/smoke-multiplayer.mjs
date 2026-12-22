@@ -10,7 +10,7 @@ const SERVICE = process.env.SUPABASE_SERVICE_ROLE_KEY;
 async function api(path, method = "GET", body, pid) {
   const res = await fetch(BASE + path, {
     method,
-    headers: { "content-type": "application/json", ...(pid ? { "x-participant-id": pid } : {}) },
+    headers: { "content-type": "application/json", ...(pid ? { authorization: `Bearer ${pid}` } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
@@ -74,11 +74,11 @@ const created = await ok("/api/dinner", "POST", {
   captainName: "Ana", servings: 4, timeLimitMinutes: 60, budgetLimit: 20, mode: "multiplayer",
 });
 const id = created.sessionId;
-const pidA = created.participantId;
+const pidA = created.realtimeToken;
 const joined = await ok("/api/join", "POST", {
   joinCode: created.joinCode, displayName: "Beto", diet: "vegetarian", allergies: ["nuts"],
 });
-const pidB = joined.participantId;
+const pidB = joined.realtimeToken;
 check("join lands in the same session", joined.sessionId === id);
 
 // 2. Permissions: strangers and members are bounded.
@@ -86,7 +86,7 @@ const stranger = await ok("/api/dinner", "POST", {
   captainName: "Eve", servings: 2, timeLimitMinutes: 60, budgetLimit: 20, mode: "solo",
 });
 const otherId = stranger.sessionId;
-const crossRead = await api(`/api/dinner/${id}`, "GET", undefined, stranger.participantId);
+const crossRead = await api(`/api/dinner/${id}`, "GET", undefined, stranger.realtimeToken);
 check("cross-session read blocked", crossRead.status === 403, `status=${crossRead.status}`);
 const noAuth = await api(`/api/dinner/${id}`);
 check("unauthenticated read blocked", noAuth.status === 403, `status=${noAuth.status}`);
@@ -134,7 +134,7 @@ check("A sees B's ingredients", stateA.ingredients.length === items.length);
 check("spaghetti-tomato top for both", stateA.proposals[0]?.recipe_id === "spaghetti-tomato");
 check("nuts allergy blocks pesto-pasta", !stateA.proposals.some((p) => p.recipe_id === "pesto-pasta"));
 if (ANON_KEY) {
-  await mutate(otherId, "/ingredients", "POST", { ingredientId: "rice", quantity: 200 }, stranger.participantId);
+  await mutate(otherId, "/ingredients", "POST", { ingredientId: "rice", quantity: 200 }, stranger.realtimeToken);
   await new Promise((r) => setTimeout(r, 3000));
   check("realtime delivered own-session changes", realtimeEvents > 0, `events=${realtimeEvents}`);
   check("realtime did not leak other session", leakedEvents === 0, `leaked=${leakedEvents}`);

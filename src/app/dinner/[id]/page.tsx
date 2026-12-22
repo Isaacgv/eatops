@@ -49,7 +49,7 @@ type ProposalRow = {
 type VoteRow = { proposal_id: string; participant_id: string; vote: string; invalidated_at: string | null };
 type EventRow = { event_type: string; payload: Record<string, unknown>; created_at: string };
 type Certificate = { certificateId: string; recipeName: string; checks: string[]; issuedAt: string; proposalId?: string };
-type Tally = { approve: number; reject: number; abstain: number; outcome: string; closedBy: string };
+type Tally = { approve: number; reject: number; abstain: number; outcome: string; closedBy: string; proposalId: string };
 type YourPreferences = { diet: string | null; allergies: string[]; likes: string[]; dislikes: string[] };
 type Session = {
   id: string;
@@ -71,6 +71,8 @@ type DinnerState = {
   votes: VoteRow[];
   certificate: Certificate | null;
   tally: Tally | null;
+  incident: EventRow | null;
+  lastInvalidation: EventRow | null;
   events: EventRow[];
   yourPreferences: YourPreferences;
 };
@@ -99,6 +101,7 @@ export default function DinnerTower() {
   const [live, setLive] = useState(false);
   const [diet, setDiet] = useState<"" | "vegetarian" | "vegan">("");
   const [allergies, setAllergies] = useState<string[]>([]);
+  const [prefsDirty, setPrefsDirty] = useState(false);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const versionRef = useRef(1);
 
@@ -106,7 +109,7 @@ export default function DinnerTower() {
     if (!stored) return;
     const res = await fetch(`/api/dinner/${id}`, {
       cache: "no-store",
-      headers: { "x-participant-id": stored.participantId },
+      headers: { authorization: `Bearer ${stored.realtimeToken}` },
     });
     if (res.ok) {
       const data: DinnerState = await res.json();
@@ -128,7 +131,7 @@ export default function DinnerTower() {
     const heartbeat = setInterval(() => {
       fetch(`/api/dinner/${id}/presence`, {
         method: "POST",
-        headers: { "content-type": "application/json", "x-participant-id": stored.participantId },
+        headers: { "content-type": "application/json", authorization: `Bearer ${stored.realtimeToken}` },
         body: JSON.stringify({ status: "online" }),
       });
     }, 15000);
@@ -136,7 +139,7 @@ export default function DinnerTower() {
       fetch(`/api/dinner/${id}/presence`, {
         method: "POST",
         keepalive: true,
-        headers: { "content-type": "application/json", "x-participant-id": stored.participantId },
+        headers: { "content-type": "application/json", authorization: `Bearer ${stored.realtimeToken}` },
         body: JSON.stringify({ status: "offline" }),
       });
     };
@@ -179,11 +182,12 @@ export default function DinnerTower() {
   }, [id, stored, scheduleRefresh]);
 
   useEffect(() => {
-    if (state?.yourPreferences) {
+    // Background refreshes must not discard choices the user has not saved yet.
+    if (state?.yourPreferences && !prefsDirty) {
       setDiet((state.yourPreferences.diet as typeof diet) ?? "");
       setAllergies(state.yourPreferences.allergies);
     }
-  }, [state?.yourPreferences]);
+  }, [state?.yourPreferences, prefsDirty]);
 
   const telemetrySent = useRef<Record<string, boolean>>({});
   useEffect(() => {
@@ -193,7 +197,7 @@ export default function DinnerTower() {
       telemetrySent.current[kind] = true;
       fetch(`/api/dinner/${id}/telemetry`, {
         method: "POST",
-        headers: { "content-type": "application/json", "x-participant-id": stored.participantId },
+        headers: { "content-type": "application/json", authorization: `Bearer ${stored.realtimeToken}` },
         body: JSON.stringify({ kind }),
       });
     };
@@ -202,11 +206,11 @@ export default function DinnerTower() {
   }, [id, stored, state]);
 
   async function act(path: string, method: string, body?: Record<string, unknown>) {
-    if (!stored) return;
+    if (!stored) return false;
     setError(null);
     const res = await fetch(`/api/dinner/${id}${path}`, {
       method,
-      headers: { "content-type": "application/json", "x-participant-id": stored.participantId },
+      headers: { "content-type": "application/json", authorization: `Bearer ${stored.realtimeToken}` },
       body: JSON.stringify({ ...body, expectedVersion: versionRef.current }),
     });
     if (!res.ok) {
@@ -214,6 +218,7 @@ export default function DinnerTower() {
       setError(data.error ?? "Action failed.");
     }
     await refresh();
+    return res.ok;
   }
 
   if (!stored) {
@@ -226,14 +231,12 @@ export default function DinnerTower() {
   }
   if (!state) return <main className="tower">Loading operation…</main>;
 
-  const { session, participants, ingredients, proposals, votes, certificate, tally, events } = state;
+  const { session, participants, ingredients, proposals, votes, certificate, tally, events, incident, lastInvalidation } = state;
   const isCaptain = state.you === session.captain_participant_id;
   const captain = participants.find((p) => p.id === session.captain_participant_id);
   const topProposal = proposals[0];
   const approvedProposal = proposals.find((p) => p.id === certificate?.proposalId) ?? proposals[0];
   const invalidated = votes.filter((v) => v.invalidated_at);
-  const lastInvalidation = [...events].reverse().find((e) => e.event_type === "dinner.votes.invalidated");
-  const incident = [...events].reverse().find((e) => e.event_type === "dinner.incident.raised");
   const myVote = votes.find((v) => v.participant_id === state.you && v.proposal_id === topProposal?.id && !v.invalidated_at);
 
   function voteCount(proposalId: string, vote: string) {
@@ -342,7 +345,10 @@ export default function DinnerTower() {
             <h2>Your Preferences</h2>
             <label>
               Diet
-              <select value={diet} onChange={(e) => setDiet(e.target.value as typeof diet)}>
+              <select value={diet} onChange={(e) => {
+                setDiet(e.target.value as typeof diet);
+                setPrefsDirty(true);
+              }}>
                 <option value="">No restriction</option>
                 <option value="vegetarian">Vegetarian</option>
                 <option value="vegan">Vegan</option>
@@ -355,9 +361,10 @@ export default function DinnerTower() {
                   <input
                     type="checkbox"
                     checked={allergies.includes(a)}
-                    onChange={(e) =>
-                      setAllergies(e.target.checked ? [...allergies, a] : allergies.filter((x) => x !== a))
-                    }
+                    onChange={(e) => {
+                      setAllergies(e.target.checked ? [...allergies, a] : allergies.filter((x) => x !== a));
+                      setPrefsDirty(true);
+                    }}
                   />
                   {a}
                 </label>
@@ -365,11 +372,18 @@ export default function DinnerTower() {
             </fieldset>
             <div className="actions">
               <button
-                onClick={() => act("/preferences", "PATCH", { diet: diet === "" ? null : diet, allergies, likes: [], dislikes: [] })}
+                className={prefsDirty ? "primary" : ""}
+                onClick={async () => {
+                  const { likes, dislikes } = state.yourPreferences;
+                  if (await act("/preferences", "PATCH", { diet: diet === "" ? null : diet, allergies, likes, dislikes })) {
+                    setPrefsDirty(false);
+                  }
+                }}
               >
                 Save preferences
               </button>
             </div>
+            {prefsDirty && <p className="fineprint">Unsaved changes: the departments do not know about them yet.</p>}
           </section>
 
           <section className="card">
@@ -469,7 +483,7 @@ export default function DinnerTower() {
                       <button className={myVote?.vote === "abstain" ? "primary" : ""} onClick={() => act("/vote", "POST", { proposalId: p.id, vote: "abstain" })}>Abstain</button>
                     </div>
                   )}
-                  {session.status === "voted" && isCaptain && (
+                  {session.status === "voted" && isCaptain && p.id === tally?.proposalId && (
                     <div className="actions">
                       <button className="primary" onClick={() => act("/approve", "POST", { proposalId: p.id })}>
                         Approve this recipe
@@ -483,7 +497,10 @@ export default function DinnerTower() {
 
           <section className="card">
             <h2>Democratic Review Board</h2>
-            {session.status === "proposals_ready" && isCaptain && (
+            {session.status === "proposals_ready" && tally?.outcome === "rejected" && (
+              <p className="missing">The last recipe was rejected. The next vote is on the current top proposal.</p>
+            )}
+            {session.status === "proposals_ready" && isCaptain && proposals.length > 0 && (
               <div className="actions">
                 <button className="primary" onClick={() => act("/voting", "POST", { action: "open" })}>Open voting</button>
               </div>
@@ -531,7 +548,7 @@ export default function DinnerTower() {
         </div>
       </div>
 
-      <TechnicalProof id={id} participantId={stored.participantId} />
+      <TechnicalProof id={id} token={stored.realtimeToken} />
     </main>
   );
 }

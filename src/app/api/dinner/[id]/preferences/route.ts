@@ -23,7 +23,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   const { id } = await params;
   const session = await getSession(id);
   if (!session) return fail("Dinner operation not found.", 404);
-  const me = await requireParticipant(id, req.headers.get("x-participant-id"));
+  const me = await requireParticipant(id, req);
   if (!me) return fail("Not a participant of this operation.", 403);
   if (["approved", "cancelled"].includes(session.status)) return fail("This operation is closed.");
   const parsed = preferencesSchema.safeParse(await req.json().catch(() => null));

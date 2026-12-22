@@ -2,6 +2,7 @@ import { eventType, staticSchema } from "inngest";
 
 export type SessionRef = { sessionId: string };
 export type EvaluationRef = SessionRef & { reason: string; urgent?: boolean };
+export type RecipeProposed = SessionRef & { reason: string };
 export type ChangeRef = SessionRef & { reason: string };
 export type VotingOpened = SessionRef & { deadline: string };
 export type VoteRequested = SessionRef & { participantId: string; proposalId: string };
@@ -48,7 +49,7 @@ export const preferencesUpdated = eventType("dinner.preferences.updated", {
   schema: staticSchema<ChangeRef>(),
 });
 export const recipeProposed = eventType("dinner.recipe.proposed", {
-  schema: staticSchema<SessionRef>(),
+  schema: staticSchema<RecipeProposed>(),
 });
 export const votingOpened = eventType("dinner.voting.opened", {
   schema: staticSchema<VotingOpened>(),

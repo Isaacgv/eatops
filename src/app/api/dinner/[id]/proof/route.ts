@@ -6,7 +6,7 @@ import { fail, json, requireParticipant } from "@/lib/api/helpers";
 // events, and registered deterministic evaluations. Run IDs link to the Inngest dashboard.
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const me = await requireParticipant(id, req.headers.get("x-participant-id"));
+  const me = await requireParticipant(id, req);
   if (!me) return fail("Not a participant of this operation.", 403);
 
   const db = adminClient();

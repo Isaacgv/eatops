@@ -1,5 +1,7 @@
+import { participantFromToken } from "@/lib/auth/token";
 import { adminClient } from "@/lib/db/admin";
 import { inngest } from "@/lib/inngest/client";
+import { setStatus } from "@/lib/inngest/shared";
 
 export function json(data: unknown, status = 200) {
   return Response.json(data, { status });
@@ -16,7 +18,9 @@ export async function getSession(id: string) {
   return data;
 }
 
-export async function requireParticipant(sessionId: string, participantId: string | null) {
+export async function requireParticipant(sessionId: string, req: Request) {
+  const token = req.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+  const participantId = token ? participantFromToken(token, sessionId) : null;
   if (!participantId) return null;
   const db = adminClient();
   const { data } = await db
@@ -43,12 +47,14 @@ export async function bumpVersion(sessionId: string, expectedVersion: number): P
 }
 
 // Domain change events feed schedule-reevaluation, which debounces bursts (concept 8)
-// before requesting a single evaluation.
+// before requesting a single evaluation. The current proposals are outdated from this
+// moment, so voting and approval stay closed until that evaluation finishes.
 export async function emitChange(
   sessionId: string,
   name: "dinner.ingredient.added" | "dinner.ingredient.removed" | "dinner.preferences.updated",
   reason: string,
 ) {
+  await setStatus(sessionId, "evaluating");
   await inngest.send({ name, data: { sessionId, reason } });
 }
 

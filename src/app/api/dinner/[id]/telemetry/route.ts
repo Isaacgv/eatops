@@ -9,7 +9,7 @@ const telemetrySchema = z.object({
 // Small usage events; record-telemetry batches them into one write (concept 11).
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const me = await requireParticipant(id, req.headers.get("x-participant-id"));
+  const me = await requireParticipant(id, req);
   if (!me) return fail("Not a participant of this operation.", 403);
   const parsed = telemetrySchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return fail("Invalid telemetry payload.");

@@ -8,7 +8,7 @@ async function api(path, method = "GET", body) {
     method,
     headers: {
       "content-type": "application/json",
-      ...(pid ? { "x-participant-id": pid } : {}),
+      ...(pid ? { authorization: `Bearer ${pid}` } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -22,7 +22,7 @@ async function mutate(id, path, method, body) {
     const s = await api(`/api/dinner/${id}`);
     const res = await fetch(`${BASE}/api/dinner/${id}${path}`, {
       method,
-      headers: { "content-type": "application/json", "x-participant-id": pid },
+      headers: { "content-type": "application/json", authorization: `Bearer ${pid}` },
       body: JSON.stringify({ ...body, expectedVersion: s.session.version }),
     });
     if (res.status === 409) continue;
@@ -76,7 +76,7 @@ const created = await api("/api/dinner", "POST", {
   mode: "solo",
 });
 const id = created.sessionId;
-pid = created.participantId;
+pid = created.realtimeToken;
 console.log("operation:", id, "join:", created.joinCode);
 
 let state = await waitForStatus(id, ["proposals_ready"]);

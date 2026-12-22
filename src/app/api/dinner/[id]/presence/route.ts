@@ -9,7 +9,7 @@ const presenceSchema = z.object({
 // Heartbeat: no version bump — presence must never conflict with real mutations.
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const me = await requireParticipant(id, req.headers.get("x-participant-id"));
+  const me = await requireParticipant(id, req);
   if (!me) return fail("Not a participant of this operation.", 403);
   const parsed = presenceSchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return fail("Invalid presence payload.");

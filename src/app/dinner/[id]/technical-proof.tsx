@@ -15,14 +15,14 @@ type Eval = { evaluation_type: string; score: number; reason: string; run_id: st
 type Incident = { payload: { department?: string; recipeName?: string; reason?: string }; created_at: string };
 type Proof = { departments: Dept[]; runs: Run[]; evaluations: Eval[]; incidents: Incident[]; devServer: string };
 
-export default function TechnicalProof({ id, participantId }: { id: string; participantId: string }) {
+export default function TechnicalProof({ id, token }: { id: string; token: string }) {
   const [proof, setProof] = useState<Proof | null>(null);
 
   useEffect(() => {
     let active = true;
     const load = async () => {
       const r = await fetch(`/api/dinner/${id}/proof`, {
-        headers: { "x-participant-id": participantId },
+        headers: { authorization: `Bearer ${token}` },
         cache: "no-store",
       });
       if (r.ok && active) setProof(await r.json());
@@ -33,7 +33,7 @@ export default function TechnicalProof({ id, participantId }: { id: string; part
       active = false;
       clearInterval(t);
     };
-  }, [id, participantId]);
+  }, [id, token]);
 
   if (!proof) return null;
 
