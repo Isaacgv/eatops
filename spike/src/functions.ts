@@ -83,7 +83,7 @@ export const spikeParent = inngest.createFunction(
   },
 );
 
-// Concept 4 (Day 04): wait for a human. Resumes on spike/approved, or expires (null) after 10 s.
+// Concept 4 (Day 04): wait for a human. Resumes on spike/approved, or expires (null) after 30 s.
 export const spikeApproval = inngest.createFunction(
   { id: "spike-approval", triggers: [approvalRequested] },
   async ({ event, step }) => {
@@ -91,7 +91,7 @@ export const spikeApproval = inngest.createFunction(
     const approval = await step.waitForEvent("wait-for-approval", {
       event: workApproved,
       match: "data.workId",
-      timeout: "10s",
+      timeout: "30s",
     });
     if (approval === null) {
       return { status: "expired", workId: event.data.workId };
