@@ -35,6 +35,7 @@ export default function StagePanel({
   cancelled,
   title,
   badge,
+  yourTurn,
   children,
   footer,
 }: {
@@ -42,11 +43,12 @@ export default function StagePanel({
   cancelled: boolean;
   title: string;
   badge: { state: string; label: string };
+  yourTurn: boolean;
   children: ReactNode;
   footer?: ReactNode;
 }) {
   return (
-    <section className={`stage ${cancelled ? "stage-cancelled" : `stage-${stage}`}`} aria-live="polite">
+    <section className={`stage ${cancelled ? "stage-cancelled" : `stage-${stage}`} ${yourTurn ? "stage-turn" : ""}`} aria-live="polite">
       <ol className="stepper">
         {STAGES.map(({ name, Icon }, i) => {
           const state = cancelled ? "todo" : i < stage || stage === 4 ? "done" : i === stage ? "now" : "todo";

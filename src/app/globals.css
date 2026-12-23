@@ -550,11 +550,40 @@ button.big { font-size: 1.1rem; padding: 0.7rem 1.4rem; }
 .live-bar span { display: block; height: 100%; border-radius: inherit; background: #ffc93c; transition: width 0.5s ease-out; }
 .live p { margin: 0.4rem 0 0; }
 
-.notices { position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 20; display: grid; gap: 0.5rem; width: min(24rem, calc(100vw - 2rem)); pointer-events: none; }
+.dock { position: fixed; inset: auto 0 0; z-index: 20; display: grid; pointer-events: none; }
+.notices { justify-self: end; display: grid; gap: 0.5rem; width: min(24rem, calc(100vw - 2rem)); margin: 0 1.25rem 1.25rem; }
 .notice { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin: 0; padding: 0.7rem 0.5rem 0.7rem 1rem; border-radius: 8px; font-weight: 700; box-shadow: 0 6px 24px rgb(0 0 0 / 0.3); pointer-events: auto; animation: notice-in 0.2s ease-out; }
 button.notice-close { flex: none; display: grid; place-items: center; width: 2.75rem; height: 2.75rem; padding: 0; border: 0; background: none; color: inherit; }
 button.notice-close:hover:not(:disabled) { background: rgb(0 0 0 / 0.12); }
 .notice-close svg { width: 1.1rem; height: 1.1rem; }
 @keyframes notice-in { from { opacity: 0; transform: translateY(0.5rem); } }
-@media (max-width: 40rem) { .notices { right: 1rem; bottom: 1rem; } }
+@media (max-width: 40rem) { .notices { margin: 0 1rem 1rem; } }
 @media (prefers-reduced-motion: reduce) { .notice { animation: none; } .live-bar span { transition: none; } }
+
+/* It is a person's move: the panel lights up once, and the decision follows the reader. */
+.stage-turn { box-shadow: 0 0 0 4px #ffc93c; animation: your-turn 0.9s ease-out; }
+@keyframes your-turn { from { box-shadow: 0 0 0 4px #ffc93c, 0 0 0 4px rgb(29 26 22 / 0.55); } to { box-shadow: 0 0 0 4px #ffc93c, 0 0 0 22px rgb(29 26 22 / 0); } }
+.action-bar { pointer-events: auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem 1.5rem; padding: 0.8rem max(1.25rem, calc((100vw - 73.5rem) / 2)); background: var(--ink); color: #fff6df; border-top: 4px solid #ffc93c; animation: notice-in 0.2s ease-out; }
+.action-bar p { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.75rem; font-size: 1.15rem; }
+.action-bar .actions { margin: 0; }
+.action-bar button { border: 2px solid #fff6df; background: transparent; color: #fff6df; }
+.action-bar button.primary { background: #ffc93c; border-color: #ffc93c; color: #1d1a16; }
+.action-bar button:not(.primary):hover:not(:disabled) { background: rgb(255 246 223 / 0.15); }
+.action-bar button.primary:hover:not(:disabled) { background: #ffda75; }
+.action-bar :focus-visible { outline-color: #8fc1ff; }
+.tower:has(.action-bar) { padding-bottom: 10rem; }
+html:has(.action-bar) { scroll-padding-bottom: 9rem; }
+
+.confirm { width: min(30rem, calc(100vw - 2rem)); padding: 0; border: 0; border-top: 8px solid #ffc93c; border-radius: 12px; background: #fffaf0; color: var(--ink); }
+.confirm::backdrop { background: rgb(29 26 22 / 0.7); }
+.confirm-body { padding: 1.5rem; }
+.confirm h2 { margin: 0 0 0.75rem; font-size: 1.9rem; font-weight: 900; line-height: 1.05; letter-spacing: -0.02em; }
+.confirm p { margin: 0.4rem 0; }
+.confirm .confirm-recipe { font-size: 1.25rem; font-weight: 800; }
+.confirm .actions { margin-top: 1.25rem; justify-content: flex-end; }
+button.danger { background: #b3261e; border-color: #b3261e; color: #fff; }
+button.danger:hover:not(:disabled) { background: #8f1d17; }
+@media (max-width: 40rem) { .action-bar { padding: 0.7rem 1rem; } .action-bar .actions { width: 100%; } .action-bar .actions button { flex: 1; padding-inline: 0.4rem; } }
+@media (prefers-reduced-motion: reduce) { .stage-turn, .action-bar { animation: none; } }
+.action-bar button { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; }
+.action-bar button svg { width: 1.15em; height: 1.15em; flex: none; }

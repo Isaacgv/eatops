@@ -11,6 +11,7 @@ import LiveStatus, { evaluationActivity, list, Notices, TabTitle, type Activity,
 import StateBadge from "./state-badge";
 import StagePanel, { stageOf } from "./stage-panel";
 import TechnicalProof, { useProof } from "./technical-proof";
+import { ActionBar, ConfirmDialog, TURN_ACTIONS } from "./your-turn";
 
 type Participant = {
   id: string;
@@ -130,6 +131,7 @@ export default function DinnerTower() {
   const [stocking, setStocking] = useState(false);
   const [copied, setCopied] = useState(false);
   const [signedAt, setSignedAt] = useState(0);
+  const [confirming, setConfirming] = useState<"sign" | "cancel" | null>(null);
   // Follow the departments closely while they work, and relax when it is a person's turn.
   const working = !state || ["setup", "evaluating", "voted"].includes(state.session.status);
   const proof = useProof(id, stored?.realtimeToken, working ? 1500 : 4000);
@@ -417,10 +419,74 @@ export default function DinnerTower() {
   }
   if (certificate) notices.push({ key: `cert-${certificate.certificateId}`, text: "Certificate issued. You may cook.", tone: "good" });
 
+  // The one decision this person has to make now, drawn in the panel and in the bottom bar.
+  const canSign = session.status === "voted" && isCaptain && !demo && !issuing && Boolean(votedProposal);
+  const openVoteButton = <button className="primary" onClick={() => act("/voting", "POST", { action: "open" })}>Open the vote</button>;
+  const closeVoteButton = <button onClick={() => act("/voting", "POST", { action: "close" })}>Close the vote now</button>;
+  const signButton = <button className="primary" onClick={() => setConfirming("sign")}>Approve this dinner</button>;
+  const ballotButtons = topProposal && (["approve", "reject", "abstain"] as const).map((v) => (
+    <button
+      key={v}
+      aria-pressed={myVote?.vote === v}
+      className={myVote?.vote === v ? "primary" : ""}
+      onClick={() => act("/vote", "POST", { proposalId: topProposal.id, vote: v })}
+    >
+      {v === "approve" ? <ThumbsUp aria-hidden /> : v === "reject" ? <ThumbsDown aria-hidden /> : <Minus aria-hidden />}
+      {v === "approve" ? "Approve" : v === "reject" ? "Reject" : "Abstain"}
+    </button>
+  ));
+  const topName = topProposal?.evaluation_details.recipeName;
+  const turn =
+    demo || !activity || activity.badge !== "Your turn"
+      ? null
+      : session.status === "proposals_ready" && topProposal
+        ? { step: "open", title: `Top recipe: ${topName}`, buttons: openVoteButton }
+        : session.status === "voting" && topProposal
+          ? myVote
+            ? { step: "close", title: "Every vote is in", buttons: closeVoteButton }
+            : { step: "vote", title: `Vote on ${topName}`, buttons: ballotButtons }
+          : canSign
+            ? { step: "sign", title: `Sign off ${votedProposal!.evaluation_details.recipeName}`, buttons: signButton }
+            : null;
+  const turnActions = (step: string) => (turn?.step === step ? { [TURN_ACTIONS]: step } : {});
+
   return (
     <main className="tower">
       <TabTitle label={badge.label} />
-      <Notices current={notices} />
+      <div className="dock">
+        <Notices current={notices} />
+        {turn && <ActionBar key={turn.step} step={turn.step} title={turn.title}>{turn.buttons}</ActionBar>}
+      </div>
+      {confirming === "sign" && canSign && votedProposal && tally && (
+        <ConfirmDialog
+          title="Sign the certificate?"
+          confirm="Sign it"
+          dismiss="Not yet"
+          onClose={() => setConfirming(null)}
+          onConfirm={async () => { if (await act("/approve", "POST", { proposalId: votedProposal.id })) setSignedAt(Date.now()); }}
+        >
+          <p className="confirm-recipe">{votedProposal.evaluation_details.recipeName}</p>
+          <p>{tally.approve} approve, {tally.reject} reject, {tally.abstain} abstain.</p>
+          <p className="allergens">
+            {votedProposal.evaluation_details.allergens.length > 0
+              ? `Contains: ${votedProposal.evaluation_details.allergens.join(", ")}.`
+              : "No listed allergens."}
+          </p>
+          <p>Once signed, the fridge, the votes and the recipe are final.</p>
+        </ConfirmDialog>
+      )}
+      {confirming === "cancel" && !closed && (
+        <ConfirmDialog
+          title="Cancel this dinner?"
+          confirm="Cancel for everyone"
+          dismiss="Keep the dinner"
+          danger
+          onClose={() => setConfirming(null)}
+          onConfirm={() => act("/cancel", "POST")}
+        >
+          <p>Every department stops working and all participants lose this operation. This cannot be undone.</p>
+        </ConfirmDialog>
+      )}
       <header className="tower-header">
         <div>
           <Link href="/" className="wordmark">EatOps</Link>
@@ -445,6 +511,7 @@ export default function DinnerTower() {
         cancelled={cancelled}
         title={panelTitle}
         badge={badge}
+        yourTurn={badge.state === "turn"}
         footer={proof && <DepartmentStrip proof={proof} />}
       >
         {activity && <LiveStatus activity={activity} />}
@@ -479,37 +546,21 @@ export default function DinnerTower() {
                 : "Add more ingredients, or relax a restriction."}
             </p>
             {isCaptain && topProposal && (
-              <div className="actions">
-                <button className="primary" onClick={() => act("/voting", "POST", { action: "open" })}>Open the vote</button>
-              </div>
+              <div className="actions" {...turnActions("open")}>{openVoteButton}</div>
             )}
           </>
         )}
 
         {session.status === "voting" && topProposal && (
           <>
-            <div className="actions ballot" role="group" aria-label="Your vote">
-              {(["approve", "reject", "abstain"] as const).map((v) => (
-                <button
-                  key={v}
-                  aria-pressed={myVote?.vote === v}
-                  className={myVote?.vote === v ? "primary" : ""}
-                  onClick={() => act("/vote", "POST", { proposalId: topProposal.id, vote: v })}
-                >
-                  {v === "approve" ? <ThumbsUp aria-hidden /> : v === "reject" ? <ThumbsDown aria-hidden /> : <Minus aria-hidden />}
-                  {v === "approve" ? "Approve" : v === "reject" ? "Reject" : "Abstain"}
-                </button>
-              ))}
-            </div>
+            <div className="actions ballot" role="group" aria-label="Your vote" {...turnActions("vote")}>{ballotButtons}</div>
             <Ballots ballots={ballots} participants={participants} />
             <p className="fineprint">
               {state.votingDeadline ? `The vote closes by itself at ${new Date(state.votingDeadline).toLocaleTimeString()}. ` : ""}
               Changing the fridge now voids every ballot.
             </p>
             {isCaptain && (
-              <div className="actions">
-                <button onClick={() => act("/voting", "POST", { action: "close" })}>Close the vote now</button>
-              </div>
+              <div className="actions" {...turnActions("close")}>{closeVoteButton}</div>
             )}
           </>
         )}
@@ -520,13 +571,7 @@ export default function DinnerTower() {
               <strong>{votedProposal?.evaluation_details.recipeName}</strong>: {tally.approve} approve, {tally.reject} reject,{" "}
               {tally.abstain} abstain.{tally.outcome === "tie" ? " It is a tie, so the Captain decides." : ""}
             </p>
-            {isCaptain && !demo && !issuing && votedProposal && (
-              <div className="actions">
-                <button className="primary" onClick={async () => { if (await act("/approve", "POST", { proposalId: votedProposal.id })) setSignedAt(Date.now()); }}>
-                  Approve this dinner
-                </button>
-              </div>
-            )}
+            {canSign && <div className="actions" {...turnActions("sign")}>{signButton}</div>}
           </>
         )}
 
@@ -777,9 +822,7 @@ export default function DinnerTower() {
       {isCaptain && !closed && (
         <button
           className="link"
-          onClick={() => {
-            if (window.confirm("Cancel this dinner operation for everyone?")) act("/cancel", "POST");
-          }}
+          onClick={() => setConfirming("cancel")}
         >
           Cancel this operation
         </button>
