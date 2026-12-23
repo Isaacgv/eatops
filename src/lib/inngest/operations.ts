@@ -80,7 +80,7 @@ export const inspectTime = inngest.createFunction(
     id: "inspect-time",
     triggers: [inspectionInvoked],
     retries: 3,
-    throttle: { limit: 10, period: "10s" },
+    throttle: { limit: 10, period: "10s", burst: 10 },
   },
   async ({ event, step, runId }) => {
     const d = event.data;
@@ -107,7 +107,7 @@ export const inspectBudget = inngest.createFunction(
     id: "inspect-budget",
     triggers: [inspectionInvoked],
     retries: 3,
-    throttle: { limit: 10, period: "10s" },
+    throttle: { limit: 10, period: "10s", burst: 10 },
   },
   async ({ event, step, runId }) => {
     const d = event.data;

@@ -226,8 +226,7 @@ export const evaluateRecipes = inngest.createFunction(
       return result.proposals.filter((p) => p.status === "blocked" && previous.has(p.recipeId)).map((p) => p.recipeId);
     });
     const safetyPassed: string[] = [];
-    // The top candidate goes last, so the departments end up reporting on it.
-    for (const p of [...result.proposals.filter((x) => newlyBlocked.includes(x.recipeId)), ...candidates.toReversed()]) {
+    const inspect = async (p: (typeof result.proposals)[number]) => {
       const input = {
         sessionId,
         recipeId: p.recipeId,
@@ -241,16 +240,24 @@ export const evaluateRecipes = inngest.createFunction(
         estimatedCost: p.estimatedCost,
         budgetLimit: snapshot.constraints.budgetLimit,
       };
-      try {
-        await step.invoke(`safety-${p.recipeId}`, { function: inspectSafety, data: input });
-        safetyPassed.push(p.recipeId);
-      } catch {
-        // incident already recorded by inspect-safety onFailure
-      }
-      if (p.status === "blocked") continue;
-      await step.invoke(`time-${p.recipeId}`, { function: inspectTime, data: input });
-      await step.invoke(`budget-${p.recipeId}`, { function: inspectBudget, data: input });
-    }
+      const safety = step
+        .invoke(`safety-${p.recipeId}`, { function: inspectSafety, data: input })
+        .then(() => safetyPassed.push(p.recipeId))
+        .catch(() => {
+          // incident already recorded by inspect-safety onFailure
+        });
+      if (p.status === "blocked") return safety;
+      await Promise.all([
+        safety,
+        step.invoke(`time-${p.recipeId}`, { function: inspectTime, data: input }),
+        step.invoke(`budget-${p.recipeId}`, { function: inspectBudget, data: input }),
+      ]);
+    };
+    // The inspections are independent, so they run in parallel. The top candidate goes last:
+    // the departments end up reporting on it.
+    const [topCandidate, ...others] = candidates;
+    await Promise.all([...result.proposals.filter((x) => newlyBlocked.includes(x.recipeId)), ...others].map(inspect));
+    if (topCandidate) await inspect(topCandidate);
 
     await step.run("persist-proposals", async () => {
       if (await isClosed(sessionId)) return;
