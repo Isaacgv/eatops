@@ -24,7 +24,7 @@ export type Proof = {
   devServer: string | null;
 };
 
-export function useProof(id: string, token: string | undefined): Proof | null {
+export function useProof(id: string, token: string | undefined, everyMs: number): Proof | null {
   const [proof, setProof] = useState<Proof | null>(null);
   useEffect(() => {
     if (!token) return;
@@ -37,12 +37,12 @@ export function useProof(id: string, token: string | undefined): Proof | null {
       if (r.ok && active) setProof(await r.json());
     };
     load();
-    const t = setInterval(load, 3000);
+    const t = setInterval(load, everyMs);
     return () => {
       active = false;
       clearInterval(t);
     };
-  }, [id, token]);
+  }, [id, token, everyMs]);
   return proof;
 }
 

@@ -7,6 +7,7 @@ import { createClient } from "@supabase/supabase-js";
 import { Minus, Plus, ThumbsDown, ThumbsUp } from "lucide-react";
 import { loadParticipant, type StoredParticipant } from "@/lib/client/session";
 import { DepartmentFiles, DepartmentStrip } from "./departments";
+import LiveStatus, { evaluationActivity, list, Notices, TabTitle, type Activity, type NoticeInput } from "./live-status";
 import StateBadge from "./state-badge";
 import StagePanel, { stageOf } from "./stage-panel";
 import TechnicalProof, { useProof } from "./technical-proof";
@@ -128,7 +129,10 @@ export default function DinnerTower() {
   const [prefsDirty, setPrefsDirty] = useState(false);
   const [stocking, setStocking] = useState(false);
   const [copied, setCopied] = useState(false);
-  const proof = useProof(id, stored?.realtimeToken);
+  const [signedAt, setSignedAt] = useState(0);
+  // Follow the departments closely while they work, and relax when it is a person's turn.
+  const working = !state || ["setup", "evaluating", "voted"].includes(state.session.status);
+  const proof = useProof(id, stored?.realtimeToken, working ? 1500 : 4000);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const versionRef = useRef(1);
 
@@ -325,22 +329,98 @@ export default function DinnerTower() {
                   : "No recipe survived the inspection";
 
   // Whose move is it? Demos play by themselves, so it is never the visitor's turn there.
-  const busy = session.status === "setup" || (session.status === "evaluating" && ingredients.length > 0);
-  const myTurn = session.mode !== "demo" && (session.status === "voting" ? !myVote || isCaptain : isCaptain || ingredients.length === 0);
+  const demo = session.mode === "demo";
+  const stocked = ingredients.length > 0;
+  const approvalRun = proof?.runs.find((r) => r.workflow_name === "final-approval");
+  const issuing =
+    session.status === "voted" &&
+    (approvalRun?.status === "running" || (approvalRun?.status !== "failed" && Date.now() - signedAt < 10000));
+  const busy = session.status === "setup" || (session.status === "evaluating" && stocked) || issuing;
+  const myTurn = !demo && (session.status === "voting" ? !myVote || isCaptain : isCaptain || !stocked);
+
+  const missingVoters = participants
+    .filter((p) => !ballots.some((b) => b.participant_id === p.id) && !(demo && p.id === captain?.id))
+    .map((p) => (p.id === state.you ? "you" : p.display_name));
+  const opensVote = demo ? "The vote opens by itself" : isCaptain ? "You open the vote" : `${captainName} opens the vote`;
+
+  function currentActivity(): Activity | null {
+    if (closed) return null;
+    if (session.status === "setup") {
+      return { badge: "Setting up", now: "Seating Marie, Lucas and Sophie, the simulated guests", next: demo ? "The demo stocks the fridge" : "You stock the fridge", working: true };
+    }
+    if (!stocked) {
+      return demo
+        ? { badge: "Demo playing", now: "The demo is stocking the fridge", next: "The departments inspect it", working: true }
+        : { badge: "Your turn", now: stocking ? "Stocking the sample fridge" : "Waiting for your first ingredient", next: "The departments score 30 recipes with what you have", working: false };
+    }
+    if (session.status === "evaluating") return evaluationActivity(proof, opensVote);
+    if (session.status === "proposals_ready") {
+      return {
+        badge: demo ? "Demo playing" : isCaptain ? "Your turn" : `Waiting for ${captainName}`,
+        now: demo
+          ? "The recipes are ready and the demo is choosing its next move"
+          : !topProposal
+            ? "Waiting for a change in the fridge or the restrictions"
+            : isCaptain ? "Waiting for you to open the vote" : `Waiting for ${captainName} to open the vote`,
+        next: topProposal ? "Everyone votes on the top recipe" : "The departments try again",
+        working: false,
+      };
+    }
+    if (session.status === "voting") {
+      const allIn = missingVoters.length === 0;
+      return {
+        badge: demo ? "Voting" : !myVote ? "Your turn" : !allIn ? "Waiting for votes" : isCaptain ? "Your turn" : `Waiting for ${captainName}`,
+        now: !allIn
+          ? `Waiting for ${list(missingVoters)} to vote`
+          : demo ? "The guests have voted" : `Every vote is in. Waiting for ${isCaptain ? "you" : captainName} to close the vote`,
+        next: "The votes are counted",
+        working: false,
+      };
+    }
+    if (issuing) {
+      return { badge: "Issuing certificate", now: "Quality Assurance is checking the recipe one last time", next: "You get the certificate and the full recipe", working: true };
+    }
+    return {
+      badge: demo ? "Demo playing" : isCaptain ? "Your turn" : `Waiting for ${captainName}`,
+      now: demo ? "The demo Captain is signing" : `Waiting for ${isCaptain ? "your" : `${captainName}'s`} signature`,
+      next: "A last safety check, then the certificate",
+      working: false,
+    };
+  }
+  const activity = currentActivity();
+
   const badge = cancelled
     ? { state: "cancelled", label: "Cancelled" }
     : session.status === "approved"
       ? { state: "completed", label: "Approved" }
-      : busy
-        ? { state: "running", label: "Working" }
-        : myTurn
-          ? { state: "turn", label: "Your turn" }
-          : session.mode === "demo"
-            ? { state: "running", label: "Demo playing" }
-            : { state: "waiting", label: session.status === "voting" ? "Vote cast, waiting for the count" : `Waiting for ${captainName}` };
+      : {
+          state: activity!.badge === "Your turn" ? "turn" : busy || demo ? "running" : "waiting",
+          label: activity!.badge,
+        };
+
+  const lastAllergy = events.findLast((e) => e.event_type === "dinner.preferences.updated" && Array.isArray(e.payload.allergies) && e.payload.allergies.length > 0 && e.payload.participant);
+  const notices: NoticeInput[] = [];
+  if (session.status === "proposals_ready" && stocked && topProposal) {
+    notices.push({ key: `ready-${topProposal.id}`, text: `Recipes are ready. On top: ${topProposal.evaluation_details.recipeName}.`, tone: "good" });
+  }
+  if (lastAllergy) {
+    notices.push({ key: `allergy-${lastAllergy.created_at}`, text: `${lastAllergy.payload.participant} just declared an allergy: ${list(lastAllergy.payload.allergies as string[])}.`, tone: "bad" });
+  }
+  if (incident) {
+    notices.push({ key: `incident-${incident.created_at}`, text: `Food Safety blocked ${incident.payload.recipeName}.`, tone: "bad" });
+  }
+  if (lastInvalidation) {
+    notices.push({ key: `void-${lastInvalidation.created_at}`, text: `The vote was voided: ${lastInvalidation.payload.reason}.`, tone: "bad" });
+  }
+  if (session.status === "voting" && (demo || !isCaptain)) {
+    notices.push({ key: `voting-${state.votingDeadline}`, text: "The vote is open.", tone: "turn" });
+  }
+  if (certificate) notices.push({ key: `cert-${certificate.certificateId}`, text: "Certificate issued. You may cook.", tone: "good" });
 
   return (
     <main className="tower">
+      <TabTitle label={badge.label} />
+      <Notices current={notices} />
       <header className="tower-header">
         <div>
           <Link href="/" className="wordmark">EatOps</Link>
@@ -367,6 +447,7 @@ export default function DinnerTower() {
         badge={badge}
         footer={proof && <DepartmentStrip proof={proof} />}
       >
+        {activity && <LiveStatus activity={activity} />}
         {cancelled && (
           <>
             <p>All departments have been sent home.</p>
@@ -385,10 +466,6 @@ export default function DinnerTower() {
               </div>
             )}
           </>
-        )}
-
-        {session.status === "evaluating" && ingredients.length > 0 && (
-          <p>This takes a few seconds. Voting opens when the last inspection is in.</p>
         )}
 
         {session.status === "proposals_ready" && ingredients.length > 0 && (
@@ -443,9 +520,9 @@ export default function DinnerTower() {
               <strong>{votedProposal?.evaluation_details.recipeName}</strong>: {tally.approve} approve, {tally.reject} reject,{" "}
               {tally.abstain} abstain.{tally.outcome === "tie" ? " It is a tie, so the Captain decides." : ""}
             </p>
-            {isCaptain && votedProposal && (
+            {isCaptain && !demo && !issuing && votedProposal && (
               <div className="actions">
-                <button className="primary" onClick={() => act("/approve", "POST", { proposalId: votedProposal.id })}>
+                <button className="primary" onClick={async () => { if (await act("/approve", "POST", { proposalId: votedProposal.id })) setSignedAt(Date.now()); }}>
                   Approve this dinner
                 </button>
               </div>

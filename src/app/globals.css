@@ -537,3 +537,24 @@ button.big { font-size: 1.1rem; padding: 0.7rem 1.4rem; }
   .phase .files-grid { grid-template-columns: 1fr 1fr; }
   .file:last-child:nth-child(odd) { grid-column: 1 / -1; min-height: 0; }
 }
+
+/* What is happening right now, right under the headline. */
+.live { max-width: 46rem; margin: 0 0 1.25rem; padding: 0.9rem 1.1rem; border-radius: 8px; background: rgb(255 246 223 / 0.1); }
+.live dl { margin: 0; display: grid; gap: 0.3rem; }
+.live dl > div { display: grid; grid-template-columns: 3.25rem 1fr; gap: 0.5rem; align-items: baseline; }
+.live dt { font-size: 0.85rem; color: #e2d7bb; }
+.live dd { margin: 0; color: #e2d7bb; }
+.live-now dt { color: #ffc93c; font-weight: 700; }
+.live-now dd { color: #fff6df; font-size: 1.2rem; font-weight: 700; line-height: 1.3; }
+.live-bar { height: 0.5rem; margin-top: 0.85rem; border-radius: 99px; background: rgb(255 246 223 / 0.2); overflow: hidden; }
+.live-bar span { display: block; height: 100%; border-radius: inherit; background: #ffc93c; transition: width 0.5s ease-out; }
+.live p { margin: 0.4rem 0 0; }
+
+.notices { position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 20; display: grid; gap: 0.5rem; width: min(24rem, calc(100vw - 2rem)); pointer-events: none; }
+.notice { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin: 0; padding: 0.7rem 0.5rem 0.7rem 1rem; border-radius: 8px; font-weight: 700; box-shadow: 0 6px 24px rgb(0 0 0 / 0.3); pointer-events: auto; animation: notice-in 0.2s ease-out; }
+button.notice-close { flex: none; display: grid; place-items: center; width: 2.75rem; height: 2.75rem; padding: 0; border: 0; background: none; color: inherit; }
+button.notice-close:hover:not(:disabled) { background: rgb(0 0 0 / 0.12); }
+.notice-close svg { width: 1.1rem; height: 1.1rem; }
+@keyframes notice-in { from { opacity: 0; transform: translateY(0.5rem); } }
+@media (max-width: 40rem) { .notices { right: 1rem; bottom: 1rem; } }
+@media (prefers-reduced-motion: reduce) { .notice { animation: none; } .live-bar span { transition: none; } }
