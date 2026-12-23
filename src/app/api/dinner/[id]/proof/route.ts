@@ -47,6 +47,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     runs: runs.data ?? [],
     evaluations: evaluations.data ?? [],
     incidents: incidents.data ?? [],
-    devServer: process.env.INNGEST_DEV_SERVER_URL ?? "http://localhost:8288",
+    // Visitors cannot open a private Inngest Cloud dashboard, so runs are linked only locally.
+    devServer: process.env.NODE_ENV === "production" ? null : (process.env.INNGEST_DEV_SERVER_URL ?? "http://localhost:8288"),
   });
 }

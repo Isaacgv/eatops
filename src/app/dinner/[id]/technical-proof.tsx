@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import StateBadge from "./state-badge";
 
 type Dept = { number: number; name: string; state: string; detail: string; at: string | null };
 type Run = {
@@ -13,15 +14,20 @@ type Run = {
 };
 type Eval = { evaluation_type: string; score: number; reason: string; run_id: string; created_at: string };
 type Incident = { payload: { department?: string; recipeName?: string; reason?: string }; created_at: string };
-type Proof = {
+export type Proof = {
   variant: string | null;
   experiment: { variant: string; responses: number; positive: number }[];
-  departments: Dept[]; runs: Run[]; evaluations: Eval[]; incidents: Incident[]; devServer: string };
+  departments: Dept[];
+  runs: Run[];
+  evaluations: Eval[];
+  incidents: Incident[];
+  devServer: string | null;
+};
 
-export default function TechnicalProof({ id, token }: { id: string; token: string }) {
+export function useProof(id: string, token: string | undefined): Proof | null {
   const [proof, setProof] = useState<Proof | null>(null);
-
   useEffect(() => {
+    if (!token) return;
     let active = true;
     const load = async () => {
       const r = await fetch(`/api/dinner/${id}/proof`, {
@@ -37,29 +43,17 @@ export default function TechnicalProof({ id, token }: { id: string; token: strin
       clearInterval(t);
     };
   }, [id, token]);
+  return proof;
+}
 
-  if (!proof) return null;
-
+export default function TechnicalProof({ proof }: { proof: Proof }) {
   return (
-    <section className="card proof">
-      <h2>Technical Proof — Workflow Inspector</h2>
-      <p className="fineprint">
-        Real Inngest executions for this operation. Run IDs link to the dashboard at {proof.devServer}.
-      </p>
-
-      <h3>The 12 Departments</h3>
-      <div className="dept-grid">
-        {proof.departments.map((d) => (
-          <div key={d.number} className={`dept dept-${d.state}`}>
-            <div className="dept-head">
-              <span className="dept-num mono">{String(d.number).padStart(2, "0")}</span>
-              <strong>{d.name}</strong>
-            </div>
-            <span className="stamp dept-state">{d.state}</span>
-            <p className="fineprint">{d.detail}</p>
-          </div>
-        ))}
-      </div>
+    <details className="card proof">
+      <summary>
+        <strong>Technical Proof</strong>
+        <span className="fineprint">{proof.runs.length} real Inngest runs, scores and incidents behind this dinner</span>
+      </summary>
+      {proof.devServer && <p className="fineprint">Run IDs link to the Inngest dashboard at {proof.devServer}.</p>}
 
       <h3>Workflow Runs</h3>
       <div className="table-scroll">
@@ -71,12 +65,16 @@ export default function TechnicalProof({ id, token }: { id: string; token: strin
             {proof.runs.map((r) => (
               <tr key={r.inngest_run_id}>
                 <td>{r.workflow_name}</td>
-                <td className={`run-${r.status}`}>{r.status}</td>
+                <td><StateBadge state={r.status} label={r.status} /></td>
                 <td className="mono">{r.metadata?.attempt ?? 0}</td>
                 <td>
-                  <a href={`${proof.devServer}/runs/${r.inngest_run_id}`} target="_blank" rel="noreferrer" className="mono">
-                    {r.inngest_run_id.slice(0, 14)}…
-                  </a>
+                  {proof.devServer ? (
+                    <a href={`${proof.devServer}/runs/${r.inngest_run_id}`} target="_blank" rel="noreferrer" className="mono">
+                      {r.inngest_run_id}
+                    </a>
+                  ) : (
+                    <span className="mono">{r.inngest_run_id}</span>
+                  )}
                 </td>
               </tr>
             ))}
@@ -119,6 +117,6 @@ export default function TechnicalProof({ id, token }: { id: string; token: strin
           </ul>
         </>
       )}
-    </section>
+    </details>
   );
 }

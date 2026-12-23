@@ -20,7 +20,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       .limit(1)
       .maybeSingle();
   const [participants, ingredients, proposals, votes, decision, events, myPrefs, certificate, tally, incident, invalidation, votingOpen, myFeedback] = await Promise.all([
-    db.from("participants").select("id, display_name, participant_type, role, presence_status, last_seen_at").eq("session_id", id),
+    db.from("participants").select("id, display_name, participant_type, role, presence_status, last_seen_at").eq("session_id", id).order("joined_at").order("id"),
     db.from("ingredients").select("id, ingredient_id, name, quantity, unit, status").eq("session_id", id).order("created_at"),
     db.from("recipe_proposals").select("*").eq("session_id", id).eq("status", "proposed").order("score", { ascending: false }),
     db.from("votes").select("proposal_id, participant_id, vote, invalidated_at").eq("session_id", id),
