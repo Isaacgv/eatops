@@ -243,7 +243,7 @@ export const recordTelemetry = inngest.createFunction(
   {
     id: "record-telemetry",
     triggers: [telemetryRecorded],
-    batchEvents: { maxSize: 50, timeout: "5s" },
+    batchEvents: { maxSize: 5, timeout: "5s" },
   },
   async ({ events, step }) =>
     step.run("insert-batch", async () => {
