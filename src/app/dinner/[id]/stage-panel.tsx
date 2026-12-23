@@ -54,9 +54,9 @@ export default function StagePanel({
             <li key={name} className={`step step-${state}`} aria-current={state === "now" ? "step" : undefined}>
               <Icon aria-hidden />
               <span className="step-name">{i + 1}. {name}</span>
-              <span className="step-state">
+              <span className="step-tag">
                 {state === "done" && <Check aria-hidden />}
-                {state === "done" ? "Done" : state === "now" ? "Now" : cancelled ? "Stopped" : "Next"}
+                {state === "done" ? "Done" : state === "now" ? "Now" : cancelled ? "Stopped" : i === stage + 1 ? "Next" : "Later"}
               </span>
             </li>
           );

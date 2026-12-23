@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@supabase/supabase-js";
-import { Minus, ThumbsDown, ThumbsUp } from "lucide-react";
+import { Minus, Plus, ThumbsDown, ThumbsUp } from "lucide-react";
 import { loadParticipant, type StoredParticipant } from "@/lib/client/session";
 import { DepartmentFiles, DepartmentStrip } from "./departments";
 import StateBadge from "./state-badge";
@@ -357,6 +357,7 @@ export default function DinnerTower() {
             </span>
           ))}
         </section>
+        <Link href="/" className="button new-dinner"><Plus aria-hidden /> New dinner</Link>
       </header>
 
       <StagePanel
@@ -366,7 +367,12 @@ export default function DinnerTower() {
         badge={badge}
         footer={proof && <DepartmentStrip proof={proof} />}
       >
-        {cancelled && <p>All departments have been sent home. <Link href="/">Start another dinner</Link></p>}
+        {cancelled && (
+          <>
+            <p>All departments have been sent home.</p>
+            <Link href="/" className="button start-over"><Plus aria-hidden /> Start a new dinner</Link>
+          </>
+        )}
 
         {!closed && session.status !== "voting" && session.status !== "voted" && ingredients.length === 0 && (
           <>
@@ -447,7 +453,12 @@ export default function DinnerTower() {
           </>
         )}
 
-        {session.status === "approved" && <p>All that is left is to cook it. The full recipe is on the certificate.</p>}
+        {session.status === "approved" && (
+          <>
+            <p>All that is left is to cook it. The full recipe is on the certificate.</p>
+            <Link href="/" className="button start-over"><Plus aria-hidden /> Start a new dinner</Link>
+          </>
+        )}
 
         {session.mode === "demo" && !closed && (
           <p className="fineprint">Demo: simulated people and prepared data, real workflows. It plays by itself, so just watch.</p>
