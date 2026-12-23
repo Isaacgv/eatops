@@ -28,7 +28,7 @@ In a hurry? The landing page has three demos that play by themselves. **Allergy 
 | 3 | Invoke | Safety, time and budget are separate functions with their own retries | `inspect-*` |
 | 4 | Wait for event | The vote sleeps until the Captain closes it | `run-voting` |
 | 5 | Sleep and cancel | The deadline closes the vote on time; cancelling dinner stops the runs waiting on it; a cron expires old operations | `voting-deadline`, `expire-sessions` |
-| 6 | Concurrency keys | One evaluation at a time per dinner, ten overall | `evaluate-recipes` |
+| 6 | Concurrency keys | One evaluation at a time per dinner, five overall | `evaluate-recipes` |
 | 7 | Throttling | Evaluations and inspections start at a limited rate | `evaluate-recipes`, `inspect-time`, `inspect-budget` |
 | 8 | Debounce | A burst of fridge changes becomes one recalculation | `schedule-reevaluation` |
 | 9 | Fan-out | One event, and one run, per simulated voter and per notification | `run-voting`, `notify-participants` |
