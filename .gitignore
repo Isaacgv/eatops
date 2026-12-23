@@ -7,5 +7,6 @@ evidence/
 eatops_project_brief.md
 .next/
 out/
+supabase/
 coverage/
 *.tsbuildinfo

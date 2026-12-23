@@ -84,6 +84,8 @@ npx inngest-cli@latest dev -u http://localhost:3000/api/inngest
 
 Open http://localhost:3000 for the app and http://localhost:8288 for the runs.
 
+The database schema is not part of this repository, so a fresh Supabase project starts without the tables EatOps needs. Use the deployed app to try it.
+
 ### Tests
 
 ```bash
