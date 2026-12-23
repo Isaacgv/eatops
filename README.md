@@ -40,16 +40,16 @@ The functions are in [`functions.ts`](src/lib/inngest/functions.ts) and [`operat
 
 ## The twelve departments
 
-They are not twelve AI agents. There is no LLM anywhere: each department is a name for a check the code really makes, and its stamp comes from a recorded run.
+They are not twelve AI agents. There is no LLM anywhere: each department is a name for a check the code really makes, and its stamp comes from a recorded run. They are numbered in the order they act, and time, safety and budget inspect in parallel.
 
 | Department | Backed by |
 |---|---|
-| Ingredient Intelligence, Recipe Selection Bureau, Nutrition Committee, Preference Affairs, Substitution Authority | `evaluate-recipes` |
+| Ingredient Intelligence, Recipe Selection Bureau, Preference Affairs, Substitution Authority, Nutrition Committee | `evaluate-recipes` |
 | Time Management Office | `inspect-time` |
 | Food Safety Department | `inspect-safety` |
 | Budget Control | `inspect-budget` |
 | Democratic Review Board | `run-voting`, `cast-virtual-vote` |
-| Quality Assurance, Executive Approval, Certificate Office | `final-approval` |
+| Executive Approval, Quality Assurance, Certificate Office | `final-approval` |
 
 ## How it works
 

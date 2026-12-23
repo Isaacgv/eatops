@@ -477,7 +477,7 @@ button.big { font-size: 1.1rem; padding: 0.7rem 1.4rem; }
 .file-num { font-size: 7rem; font-weight: 900; font-stretch: 115%; line-height: 0.78; letter-spacing: -0.06em; margin-left: -0.04em; }
 .file-icon { width: 2.6rem; height: 2.6rem; stroke-width: 1.75; }
 .file-state { margin-top: 1.25rem; padding: 0; background: none; color: inherit; font-size: 0.95rem; }
-.file h3 { margin: 0.15rem 0; font-size: 1.3rem; font-weight: 800; line-height: 1.15; }
+.file h4 { margin: 0.15rem 0; font-size: 1.3rem; font-weight: 800; line-height: 1.15; }
 .file p { margin: 0.2rem 0; font-size: 0.95rem; overflow-wrap: anywhere; }
 .file p::first-letter { text-transform: uppercase; }
 .file details { margin-top: auto; padding-top: 0.75rem; font-size: 0.88rem; }
@@ -502,7 +502,7 @@ button.big { font-size: 1.1rem; padding: 0.7rem 1.4rem; }
   .file-num { font-size: 4.2rem; }
   .file-icon { width: 1.8rem; height: 1.8rem; }
   .file-state { margin-top: 0.8rem; font-size: 0.85rem; }
-  .file h3 { font-size: 1.05rem; }
+  .file h4 { font-size: 1.05rem; }
   .file p { font-size: 0.85rem; }
 }
 
@@ -517,4 +517,23 @@ button.big { font-size: 1.1rem; padding: 0.7rem 1.4rem; }
   .step-tag { font-size: 0.66rem; padding: 0.05rem 0.3rem; }
   .new-dinner { order: 1; }
   .tower-header .participants { order: 2; }
+}
+
+/* Departments grouped by when they act. */
+.strip-marks .phase-start { margin-left: 0.6rem; }
+.phases { display: grid; gap: 1.75rem 0.6rem; }
+.phase { display: flex; flex-direction: column; min-width: 0; }
+.phase h3 { margin: 0; padding-top: 0.6rem; border-top: 4px solid var(--ink); font-size: 1.35rem; font-weight: 800; }
+.phase-text { margin: 0.1rem 0 0.75rem; color: var(--muted); font-size: 0.95rem; }
+.phase .files-grid { flex: 1; }
+@media (min-width: 68rem) {
+  .phases { grid-template-columns: 3fr 1fr; }
+  .phase-scoring, .phase-signing { grid-column: 1 / -1; }
+  .phase-scoring .files-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .phase-inspecting .files-grid, .phase-signing .files-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .phase-voting .files-grid { grid-template-columns: 1fr; }
+}
+@media not all and (min-width: 68rem) {
+  .phase .files-grid { grid-template-columns: 1fr 1fr; }
+  .file:last-child:nth-child(odd) { grid-column: 1 / -1; min-height: 0; }
 }
