@@ -38,8 +38,9 @@ async function waitForStatus(id, pid, statuses, timeoutMs = 120000) {
   }
   throw new Error(`timeout waiting for ${statuses.join("|")}`);
 }
-async function devEvents(limit = 400) {
-  const res = await fetch(`${DEV}/v1/events?limit=${limit}`);
+// Filtered by name: the plain list is a short window that other sessions can fill up.
+async function devEvents() {
+  const res = await fetch(`${DEV}/v1/events?limit=100&name=dinner.recipe.evaluation.requested`);
   return (await res.json()).data ?? [];
 }
 async function sendDevEvent(name, data) {

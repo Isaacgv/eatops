@@ -117,7 +117,7 @@ export const evaluateRecipes = inngest.createFunction(
       const db = adminClient();
       const { data: session, error: sessionError } = await db
         .from("dinner_sessions")
-        .select("engine_variant, version")
+        .select("engine_variant, version, status")
         .eq("id", sessionId)
         .single();
       if (sessionError) throw new Error(sessionError.message);
@@ -127,22 +127,44 @@ export const evaluateRecipes = inngest.createFunction(
         .eq("session_id", sessionId)
         .eq("status", "available");
       if (ingredientsError) throw new Error(ingredientsError.message);
-      await setStatus(sessionId, "evaluating");
-      await recordDepartment(sessionId, "Ingredient Intelligence", "completed", `${ingredients?.length ?? 0} ingredients validated`);
-      return {
-        variant: session.engine_variant as "A" | "B",
-        version: session.version as number,
-        inventory: (ingredients ?? []).map((i) => ({
-          ingredientId: i.ingredient_id,
-          quantity: Number(i.quantity),
-        })),
-        constraints: await loadConstraints(sessionId),
-      };
+      const variant = session.engine_variant as "A" | "B";
+      const inventory = (ingredients ?? [])
+        .map((i) => ({ ingredientId: i.ingredient_id as string, quantity: Number(i.quantity) }))
+        .sort((a, b) => a.ingredientId.localeCompare(b.ingredientId) || a.quantity - b.quantity);
+      const constraints = await loadConstraints(sessionId);
+      constraints.preferences.sort((a, b) => a.participantId.localeCompare(b.participantId));
+
+      // Slow edits queue several evaluations, and the last ones may find nothing new. The
+      // engine is deterministic, so equal inputs keep the proposals people may be voting on.
+      const inputHash = createHash("sha256").update(JSON.stringify({ variant, inventory, constraints })).digest("hex");
+      const { data: current, error: currentError } = await db
+        .from("recipe_proposals")
+        .select("id")
+        .eq("session_id", sessionId)
+        .eq("status", "proposed")
+        .eq("evaluation_details->>inputHash", inputHash)
+        .limit(1);
+      if (currentError) throw new Error(currentError.message);
+      const unchanged = (current ?? []).length > 0;
+      if (unchanged) {
+        if (session.status === "evaluating") await setStatus(sessionId, "proposals_ready");
+      } else {
+        await setStatus(sessionId, "evaluating");
+        await recordDepartment(sessionId, "Ingredient Intelligence", "completed", `${inventory.length} ingredients validated`);
+      }
+      return { variant, version: session.version as number, inventory, constraints, inputHash, unchanged };
     });
 
     if (!snapshot) {
       await step.run("record-skipped", () =>
         recordRun(sessionId, runId, "evaluate-recipes", "completed", { attempt, skipped: "operation closed" }),
+      );
+      return { proposals: 0 };
+    }
+    if (snapshot.unchanged) {
+      await step.sendEvent("publish-unchanged", recipeProposed.create({ sessionId, reason: event.data.reason }));
+      await step.run("record-unchanged", () =>
+        recordRun(sessionId, runId, "evaluate-recipes", "completed", { attempt, skipped: "inputs unchanged" }),
       );
       return { proposals: 0 };
     }
@@ -204,7 +226,8 @@ export const evaluateRecipes = inngest.createFunction(
       return result.proposals.filter((p) => p.status === "blocked" && previous.has(p.recipeId)).map((p) => p.recipeId);
     });
     const safetyPassed: string[] = [];
-    for (const p of [...result.proposals.filter((x) => newlyBlocked.includes(x.recipeId)), ...candidates]) {
+    // The top candidate goes last, so the departments end up reporting on it.
+    for (const p of [...result.proposals.filter((x) => newlyBlocked.includes(x.recipeId)), ...candidates.toReversed()]) {
       const input = {
         sessionId,
         recipeId: p.recipeId,
@@ -259,6 +282,7 @@ export const evaluateRecipes = inngest.createFunction(
             difficulty: recipe.difficulty,
             steps: recipe.steps,
             runId,
+            inputHash: snapshot.inputHash,
             experiment: experimentRef,
           },
           missing_ingredients: p.missing,

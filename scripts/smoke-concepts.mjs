@@ -98,6 +98,14 @@ async function experimentFeedback() {
   await d.act("/voting", { action: "open" });
   await d.status("voting");
   await until("virtual votes", async () => (await d.read()).votes.length === 3);
+  await fetch(`${DEV}/e/dev`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "dinner.recipe.evaluation.requested", data: { sessionId: d.id, reason: "duplicate" } }),
+  });
+  await until("duplicate evaluation", async () => (await d.proof()).runs.some((r) => r.metadata.skipped === "inputs unchanged"));
+  const during = await d.read();
+  check("a duplicate evaluation keeps the vote open", during.session.status === "voting" && during.proposals[0].id === top.id);
   await d.act("/vote", { proposalId: top.id, vote: "approve" });
   await d.act("/voting", { action: "close" });
   await d.status("voted");
