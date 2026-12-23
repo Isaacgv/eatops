@@ -101,7 +101,7 @@ export const evaluateRecipes = inngest.createFunction(
   {
     id: "evaluate-recipes",
     triggers: [evaluationRequested],
-    concurrency: [{ limit: 10 }, { key: "event.data.sessionId", limit: 1 }],
+    concurrency: [{ limit: 5 }, { key: "event.data.sessionId", limit: 1 }],
     throttle: { limit: 30, period: "1m" },
     priority: { run: "event.data.urgent == true ? 120 : 0" },
     cancelOn: [{ event: sessionCancelled, match: "data.sessionId" }],
